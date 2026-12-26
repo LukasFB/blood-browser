@@ -81,6 +81,23 @@ t('keyboard insertText', async ({ page, base, eq }) => { await page.goto(base + 
 t('check, uncheck and radio', async ({ page, base, eq }) => { await page.goto(base + '/form'); await page.check('#agree'); eq(await page.isChecked('#agree'), true); await page.uncheck('#agree'); eq(await page.isChecked('#agree'), false); await page.getByLabel('Blue').check(); eq(await page.isChecked('#blue'), true); });
 t('selectOption', async ({ page, base, eq }) => { await page.goto(base + '/form'); eq(await page.selectOption('#size', 'm'), ['m']); eq(await page.selectOption('#size', { label: 'Large' }), ['l']); eq(await page.selectOption('#many', ['one', 'two']), ['one', 'two']); });
 t('hover', async ({ page, eq }) => { await page.setContent('<style>#a:hover{color:rgb(9,9,9)}</style><button id=a>x</button>'); await page.hover('#a'); eq(await page.$eval('#a', e => getComputedStyle(e).color), 'rgb(9, 9, 9)'); });
+t('hover tracks the emulated viewport across resizes and frames', async ({ page, eq }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.setContent('<!doctype html><div style="position:fixed;inset:0"></div><iframe style="position:absolute;left:1500px;top:800px" srcdoc="<button>test</button>"></iframe>');
+  const over = () => page.locator('div').evaluate(e => e.matches(':hover'));
+  for (const [x, y] of [[1280, 100], [100, 720], [1799, 999]]) {
+    await page.mouse.move(x, y);
+    eq(await over(), true);
+  }
+  const button = page.frameLocator('iframe').locator('button');
+  await button.hover();
+  eq(await button.evaluate(e => e.matches(':hover')), true);
+  await page.setViewportSize({ width: 640, height: 400 });
+  await page.mouse.move(639, 399);
+  eq(await over(), true);
+  await page.mouse.move(640, 399);
+  eq(await over(), false);
+});
 t('drag with the mouse', async ({ page, base, eq }) => { await page.goto(base + '/mouse'); await page.mouse.move(10, 10); await page.mouse.down(); await page.mouse.move(60, 70); await page.mouse.up(); eq(await page.evaluate(() => log.filter(l => /mouse(down|up)/.test(l))), ['mousedown@10,10/0', 'mouseup@60,70/0']); });
 t('mouse wheel', async ({ page, base, ok }) => { await page.goto(base + '/tall'); await page.mouse.move(50, 50); await page.mouse.wheel(0, 200); await page.waitForFunction(() => scrollY >= 200); ok(true); });
 t('submit a form', async ({ page, base, ok }) => { await page.goto(base + '/form'); await page.fill('#name', 'Z'); await page.selectOption('#size', 'l'); await page.click('#go'); await page.waitForURL('**/submit**'); ok(page.url().includes('name=Z') && page.url().includes('size=l'), page.url()); });
