@@ -109,3 +109,23 @@ test "input: drag item getAsString delivers a snapshot on a later task" {
     """)? == "\"\""
     p.wait_for_function("result==='old'", 500)?
 }
+
+test "clicking an empty editor cannot put the caret in a non-editable placeholder" {
+    let p = input_page("<div id=x contenteditable><span id=label contenteditable=false style='position:absolute;pointer-events:none'>Empty</span><span id=field>&#xfeff;<br></span></div>")?
+    defer p.close()
+    p.click_at(60.0, 20.0)?
+    assert p.evaluate("getSelection().anchorNode.parentNode===field")? == "true"
+    p.press("a")?
+    assert p.evaluate("label.textContent==='Empty'&&field.textContent.endsWith('a')")? == "true"
+}
+
+test "cancelling mousedown leaves a contenteditable selection alone" {
+    let p = input_page("<div id=x contenteditable>Text</div>")?
+    defer p.close()
+    let _ = p.evaluate("x.focus();getSelection().collapse(x.firstChild,1);x.onmousedown=e=>e.preventDefault()")?
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "1"
+    let _ = p.evaluate("x.onmousedown=null")?
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "4"
+}

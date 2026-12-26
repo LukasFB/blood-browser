@@ -139,7 +139,13 @@ priv fn input_up(mut rt: js.Runtime, pressed: base.NodeId, node: base.NodeId, co
 
 priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     if rt.host.doc.has_attr(node, base.atom.DISABLED) { return }
-    let (compat, _) = input_down(mut rt, node, count)
+    let (compat, go) = input_down(mut rt, node, count)
+    // Whole clicks and individual button presses place the caret alike.
+    if go && ElementContentEditable_is_content_editable(rt.host.doc, node) {
+        let at = rt.host.events.input.point
+        press_select(mut rt, node, Pointer { at, count })
+        rt.host.events.input.press = .None
+    }
     input_up(mut rt, node, node, count, compat)
     if !connected(rt.host.doc, node) { return }
     let _ = mouse_notify(mut rt, node, "click", count, base.NO_NODE)
