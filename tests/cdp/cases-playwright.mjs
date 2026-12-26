@@ -209,6 +209,25 @@ t('download by attribute and saveAs', async ({ page, base, eq }) => { await page
 t('download a blob', async ({ page, base, eq }) => { await page.goto(base + '/downloads'); const [d] = await Promise.all([page.waitForEvent('download'), page.click('#blob')]); eq(d.suggestedFilename(), 'made.txt'); eq(fs.readFileSync(await d.path(), 'utf8'), 'made here'); });
 t('a POST form', async ({ page, base, eq }) => { await page.goto(base + '/post'); await page.click('#go'); await page.waitForURL('**/api/echo'); eq(JSON.parse(await page.textContent('body')).body, 'field=a+b%26c&t=x'); });
 t('fill and type in contenteditable', async ({ page, base, eq }) => { await page.goto(base + '/edit'); await page.fill('#e', 'filled'); eq(await page.textContent('#e'), 'filled'); await page.locator('#e').press('End'); await page.locator('#e').pressSequentially('!'); eq(await page.textContent('#e'), 'filled!'); });
+t('triple-click a flex item inside an editable link', async ({ page, eq }) => {
+  await page.setContent('<!doctype html><div contenteditable id="editor"><span id="left">Start </span><a id="link" href="#" style="display:inline-flex"><span id="label">Red door</span></a><span id="right"> end</span></div>');
+  await page.evaluate(() => {
+    document.onclick = e => e.preventDefault();
+    document.onbeforeinput = e => {
+      e.preventDefault();
+      const [r] = e.getTargetRanges();
+      window.result = [document.activeElement.id, r.startContainer.parentNode.id, r.startOffset, r.endContainer.nodeName, r.endContainer.id || r.endContainer.parentNode.id, r.endOffset];
+    };
+  });
+  await page.locator('#label').click({ clickCount: 3 });
+  await page.keyboard.press('x');
+  eq(await page.evaluate(() => window.result), ['editor', 'label', 0, 'SPAN', 'right', 0]);
+  // Bare text is still part of the surrounding paragraph.
+  await page.locator('#link').evaluate(el => { el.textContent = 'Red door'; window.result = null; });
+  await page.locator('#link').click({ clickCount: 3 });
+  await page.keyboard.press('y');
+  eq(await page.evaluate(() => window.result), ['editor', 'left', 0, '#text', 'right', 4]);
+});
 t('file chooser', async ({ page, base, eq }) => { fs.writeFileSync('/tmp/cdp-choose2.txt', 'chosen'); await page.goto(base + '/form'); const [c] = await Promise.all([page.waitForEvent('filechooser'), page.click('#file')]); await c.setFiles('/tmp/cdp-choose2.txt'); eq(await page.$eval('#file', e => e.files[0].name), 'cdp-choose2.txt'); });
 t('dragTo', async ({ page, base, eq }) => { await page.goto(base + '/drag'); await page.locator('#src').dragTo(page.locator('#dst')); eq(await page.textContent('#dst'), 'cargo'); });
 t('a cross-origin frame', async ({ page, base, eq }) => { await page.goto(base + '/cross'); const f = page.frameLocator('#far'); await f.locator('button').click(); eq(await f.locator('body').getAttribute('data-hit'), '1'); });
