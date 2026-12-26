@@ -17,11 +17,24 @@ priv struct HitWalk {
 priv const NO_BOX: u32 = layout.NONE
 
 priv fn box_style(h: Host, b: u32) -> u32 { h.view.tree.boxes[b].style }
+/// Inertness follows assignment to a slot and crosses a shadow root.
+priv fn hit_inert(h: Host, n: base.NodeId) -> bool {
+    let .Some(attr) = h.doc.atoms.find("inert") else { return false }
+    let at = n
+    while at.is_some() {
+        if h.doc.at(at).ns is .Html && h.doc.has_attr(at, attr) { return true }
+        // A modal dialog escapes an inert ancestor but can itself be inert.
+        if h.doc.at(at).flags & dom.F_MODAL != 0 { break }
+        let slot = if h.doc.shadows > 0 { slot_of(h, at) } else { base.NO_NODE }
+        at = if slot.is_some() { slot } else { flat_parent(h.doc, at) }
+    }
+    false
+}
 priv fn hit_visible(h: Host, b: u32) -> bool {
     let s = box_style(h, b)
     if s >= h.view.styles.pool.len() { return false }
     let t: view css.TextStyle = h.view.styles.texts[h.view.styles.pool[s].text]
-    t.visibility is .Visible && t.pointer_events
+    t.visibility is .Visible && t.pointer_events && !hit_inert(h, element_of(h, b))
 }
 priv fn in_top_layer(h: Host, b: u32) -> bool {
     if h.doc.top_layer.is_empty() { return false }

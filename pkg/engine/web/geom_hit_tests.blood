@@ -25,3 +25,26 @@ test "legacy rectangular clips exclude hit targets including positioned children
     assert at_point(mut p,html,20,20) == "\"b\""
     assert at_point(mut p,html,48,20) == "\"a\""
 }
+
+test "an inert subtree lets pointer hits through, independently of opacity" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
+    defer p.close()
+    let html = "<style>section{position:absolute;inset:0}a{display:block;height:40px}</style><section><a id=a href='#a'>A</a></section><section id=front inert style='opacity:0'><a id=b href='#b'>B</a></section>"
+    assert at_point(mut p, html, 10, 10) == "\"a\""
+    assert p.evaluate("document.elementsFromPoint(10,10).some(e=>e.id==='b'||e.id==='front')")? == "false"
+    assert p.evaluate("front.removeAttribute('inert');document.elementFromPoint(10,10).id")? == "\"b\""
+    assert p.evaluate("front.setAttribute('inert','');document.elementFromPoint(10,10).id")? == "\"a\""
+}
+
+test "hit testing follows inert slots and lets modal dialogs escape an inert ancestor" {
+    let p = input_page("<button id=under>Behind</button><div id=host><span id=front>Front</span></div><div inert><dialog id=modal><button id=inner>OK</button></dialog></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        under.style.cssText=front.style.cssText="position:fixed;inset:0;width:90px;height:40px";
+        const root=host.attachShadow({mode:'open'});
+        root.innerHTML='<div inert><slot></slot></div>';
+        document.elementFromPoint(10,10).id
+        """)? == "\"under\""
+    assert p.evaluate("root.firstChild.removeAttribute('inert');document.elementFromPoint(10,10).id")? == "\"front\""
+    assert p.evaluate("modal.showModal();let r=inner.getBoundingClientRect();document.elementFromPoint(r.left+5,r.top+5).id")? == "\"inner\""
+}
