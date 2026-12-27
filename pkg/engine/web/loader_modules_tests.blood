@@ -1,5 +1,68 @@
 namespace web
 
+priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, text: str, head: Option<net.Head>) {
+    receive_script(mut h, ix, status, kind, std.bytes.of_str(text), head)
+}
+
+test "module response keeps the exact tap body and lazy source across buffer sizes" {
+    let pad = std.text.repeat(" ", 8192)
+    let src = "${pad}export function f(){return 'é😀'}\n//# sourceURL=debug.js"
+    for extra in [0u64, js.ast.PADDING, 32768u64] {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        rt.module_loader = .Some(page_module_loader())
+        rt.host.o.scripts = true
+        rt.host.io.tap.mode = .Watch
+        rt.host.io.tap.bodies = true
+        let url = "https://example.test/"
+        rt.host.set_content("<script type=module>import {f} from './dep.js';globalThis.later=f</script>", url)
+        let id = net.ReqId { raw: rt.host.io.next_id }
+        rt.host.on_event(.Head { id, head: net.Head { status: 200, status_text: "OK", url: "https://example.test/dep.js",
+            protocol: "h2", redirected: false, headers: [net.Header { name: "content-type", value: "text/javascript;charset=windows-1252" }] } })
+        let raw = Vec.with_capacity<u8>(src.len() + extra)
+        raw.push_bytes(src)
+        let done = net.Event.Done { id, bytes: move raw }
+        let at = rt.host.io.tap.notes.len()
+        rt.host.io.observe_local(done)
+        rt.host.on_event(move done)
+        assert rt.host.view.scripts.items[1].program[0].text().eq(src)
+        let exact = Vec.with_capacity<u8>(src.len() + js.ast.PADDING)
+        assert rt.host.view.scripts.items[1].program[0].source.cap() == exact.cap()
+        eval_module(mut rt, 0)?
+        rt.run_jobs()?
+        assert rt.eval_script("later()==='é😀' && String(later)===\"function f(){return 'é😀'}\"", url)? == js.TRUE
+        assert rt.host.io.tap.notes[at] is .Done { bytes, .. } && std.bytes.eq(bytes, src)
+    }
+}
+
+test "external module keeps decoded source for lazy calls after the response is gone" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.module_loader = .Some(page_module_loader())
+    rt.host.o.scripts = true
+    let url = "https://example.test/"
+    rt.host.set_content("<script type=module>import {f} from './dep.js';globalThis.later=f</script>", url)
+    let pad = std.text.repeat(" ", 8192)
+    let src = "\u{feff}${pad}export function f(){return 'é😀'}\n//# sourceURL=debug.js\n//# sourceMappingURL=dep.js.map"
+    let raw = std.bytes.of_str("\u{feff}$src")
+    receive_script(mut rt.host, 1, 200, "text/javascript;charset=windows-1252", move raw, .None)
+    assert rt.host.view.scripts.items[1].program[0].text().eq(src)
+    eval_module(mut rt, 0)?
+    rt.run_jobs()?
+    assert rt.eval_script("later()==='é😀' && String(later)===\"function f(){return 'é😀'}\"", url)? == js.TRUE
+}
+
+test "external module decoding still replaces malformed UTF-8 and honors UTF-16 BOMs" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.scripts = true
+    rt.host.set_content("<script type=module>import './a.js';import './b.js'</script>", "https://example.test/")
+    receive_script(mut rt.host, 1, 200, "text/javascript", b"//\xe2\x82!".to_vec(), .None)
+    receive_script(mut rt.host, 2, 200, "text/javascript", b"\xfe\xff\x00/\x00/\x00a".to_vec(), .None)
+    assert rt.host.view.scripts.items[1].program[0].text().eq("//�!")
+    assert rt.host.view.scripts.items[2].program[0].text().eq("//a")
+}
+
 test "page hands the full module graph to JS and resumes a dynamic request" {
     let rt = js.Runtime.new()?
     defer rt.close()

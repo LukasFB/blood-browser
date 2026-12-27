@@ -47,9 +47,16 @@ priv fn mapped_url(entries: Map<str, str>, name: str, from: str) -> Option<str> 
 }
 
 priv fn module_imports(mut h: Host, ix: u32) {
+    parse_module_imports(mut h, ix, .None)
+}
+
+priv fn parse_module_imports(mut h: Host, ix: u32, move response: Option<Vec<u8>>) {
     let source = std.mem.take(mut h.view.scripts.items[ix].src)
     let external = h.view.scripts.items[ix].external && !h.view.scripts.items[ix].url.starts_with("data:")
-    let tree = js.parse_web(mut h, source, external, true) catch {
+    let tree = try {
+        if move response is .Some(bytes) { js.parse_module_response(mut h, move bytes, external)? }
+        else { js.parse_web(mut h, source, external, true)? }
+    } catch {
         js.ast.SyntaxError { message, .. } => {
             h.view.scripts.items[ix].state = .Failed
             h.view.scripts.items[ix].fault = .Some((true, message.clone()))
