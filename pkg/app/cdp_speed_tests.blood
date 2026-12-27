@@ -103,3 +103,51 @@ test "commands are cut from the wire whole, and what has only begun is left" {
     ticket.push_byte(0)
     assert wire_commands(ticket, mut wire).is_none() && wire_commands([1, 0, 0, 0], mut wire).is_none()
 }
+
+test "cached CDP calls retain their receiver and arguments but release previous temporaries" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    let f = rt.eval_script("(function(arg){ let n=0; for(let i=0;i<8;i++) n+=i; return this.valueOf()+arg+n })", "client")?
+    let root = rt.root(f)
+    rt.collect()
+    let live = rt.live_bytes
+    let before = rt.gc_count
+    let _ = rt.new_array_sized(200000)
+    rt.gc_stress = true
+    rt.want_gc()
+    rt.no_gc += 1
+    let made: Option<js.Root> = .None
+    let value = run_code(mut rt, .Call {
+        text: "", known: .Some(root), on: .Plain(.Str("held-")), args: [.Plain(.Str("argument-"))]
+    }, mut made)?
+    assert rt.no_gc == 1 && rt.gc_count > before && rt.to_utf8(value) == "held-argument-28"
+    assert rt.live_bytes < live + 1_000_000
+    rt.no_gc -= 1
+    rt.unroot(root)
+}
+
+test "cached CDP calls preserve a suspended native's values and restore the guard on throw" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    let f = rt.eval_script("(function(arg){ for(let i=0;i<8;i++); throw arg })", "client")?
+    let root = rt.root(f)
+    rt.collect()
+    let live = rt.live_bytes
+    let before = rt.gc_count
+    rt.no_gc += 2
+    let held = rt.new_array_sized(200000)
+    rt.gc_stress = true
+    rt.want_gc()
+    let made: Option<js.Root> = .None
+    let outcome = try run_code(mut rt, .Call {
+        text: "", known: .Some(root), on: .Plain(.Null), args: [.Plain(.Str("expected"))]
+    }, mut made)
+    assert rt.no_gc == 2 && rt.gc_count > before
+    match outcome {
+        .Ok(_) => { assert false }
+        .Err(e) => { assert rt.to_utf8(e.v) == "expected" }
+    }
+    assert rt.live_bytes > live + 1_000_000 && rt.array_len(held.ix()) == 200000
+    rt.no_gc -= 2
+    rt.unroot(root)
+}
