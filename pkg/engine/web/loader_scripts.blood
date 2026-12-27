@@ -183,7 +183,7 @@ priv fn request_script(mut h: Host, ix: u32, url: str, module: bool) {
     if module { data_request(mut h, id) }
 }
 
-priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8], head: Option<net.Head>) {
+priv fn receive_script(mut h: Host, ix: u32, status: u16, kind: str, move bytes: Vec<u8>, head: Option<net.Head>) {
     let module = h.view.scripts.items[ix].module
     if module { module_received(mut h, ix) }
     let mime = essence(kind)
@@ -211,6 +211,12 @@ priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8
         h.view.scripts.items[ix].url = hd.url.clone()
     }
     let charset = if module { "utf-8" } else { charset_of(kind) }
+    // Only BOM-free UTF-8 is already the complete decoded JS source.
+    if module && !json && !starts(bytes, b"\xef\xbb\xbf") && std.bytes.is_valid_utf8(bytes) {
+        h.view.scripts.items[ix].state = .Done
+        parse_module_imports(mut h, ix, .Some(move bytes))
+        return
+    }
     if charset.is_empty() {
         // The server didn't say: the element may, for scripts in UTF-8 on a page that isn't.
         let node = h.view.scripts.items[ix].node
