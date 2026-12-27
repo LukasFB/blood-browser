@@ -14,6 +14,32 @@ test "pointer activation moves focus into a modal without giving its button a ke
     assert p.evaluate("document.activeElement.id==='y' && !document.activeElement.matches(':focus-visible')")? == "true"
 }
 
+test "pointer packets use the drag source enabled by pointerdown and respect disabling it" {
+    let p = input_page("<div id=x draggable=false><span id=handle>handle</span></div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var starts = 0, enable = true, src = document.querySelector('#x');
+        src.addEventListener('pointerdown', () => { src.draggable = enable }, true);
+        src.addEventListener('dragstart', e => { if (e.target === src) ++starts; e.preventDefault() });
+    """)?
+    let n = p.find("#handle")?
+    let down = Pointer { at:base.Point { x:15.0,y:15.0 },buttons:1,count:1 }
+    let moved = Pointer { at:base.Point { x:35.0,y:15.0 },buttons:1 }
+    let .Some(heap) = p.open_heap(0) else { assert false; return }
+    user_down(mut p.runtimes[heap.ix],n,down)
+    user_move(mut p.runtimes[heap.ix],n,moved)
+    user_up(mut p.runtimes[heap.ix],n,Pointer { buttons:0,..moved })
+    p.close_heap(heap)
+    assert p.evaluate("starts")? == "1"
+    let _ = p.evaluate("enable=false; src.draggable=true")?
+    let .Some(again) = p.open_heap(0) else { assert false; return }
+    user_down(mut p.runtimes[again.ix],n,down)
+    user_move(mut p.runtimes[again.ix],n,moved)
+    user_up(mut p.runtimes[again.ix],n,Pointer { buttons:0,..moved })
+    p.close_heap(again)
+    assert p.evaluate("starts")? == "1"
+}
+
 test "a click hiding its menu releases focus" {
     let p = input_page("<nav><button id=x>Pick</button></nav>")?
     defer p.close()

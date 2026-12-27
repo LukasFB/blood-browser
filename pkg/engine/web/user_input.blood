@@ -269,8 +269,11 @@ pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
         }
     }
     rt.host.events.input.from = p.at
-    rt.host.events.input.grabbed = if p.button == 0 { draggable(rt.host.doc, n) } else { base.NO_NODE }
+    rt.host.events.input.grabbed = base.NO_NODE
     let (compat, go_on, preserve_selection) = input_down(mut rt, n, p.count)
+    if p.button == 0 && go_on && connected(rt.host.doc, n) {
+        rt.host.events.input.grabbed = draggable(rt.host.doc, n)
+    }
     rt.host.events.input.compat = compat
     focus_window(mut rt)
     if p.button == 0 && go_on {
