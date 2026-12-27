@@ -169,7 +169,23 @@ priv fn old_ifc(c:Ctx,b:u32) -> u32 {
     c.old_ifcs[m]
 }
 
+priv fn may_republish(c:Ctx) -> bool {
+    !c.t.cut && !c.old[0].cut && !c.previous[0].moved && c.old[0].boxes.len() == c.t.boxes.len()
+}
+
 priv fn index_previous(mut c:Ctx) {
+    // The box tree is complete and loaned glyphs are back in the inputs.
+    // Keep the box lookup and text caches for preparation, but don't carry
+    // an unusable solution through shaping and the next constraint solve.
+    if !may_republish(c) {
+        c.previous[0].solved = Solved {}
+        c.previous[0].shared = Shared {}
+        c.previous[0].prefix = []
+        c.previous[0].loans = []
+        c.old[0].lines = []
+        c.old[0].frags = []
+        c.old[0].runs = []
+    }
     c.old_ifcs = Vec.filled(c.old[0].boxes.len(),NONE)
     for i in 0..c.previous[0].ifcs.len() {
         let b = c.previous[0].ifcs[i].b
@@ -287,10 +303,10 @@ priv fn reuse_run(mut c:Ctx,s:css.Styles,db:fonts.FontDb,mut at:u32,i:u32,tx:u32
 /// have the published result of the last solve. Scroll offsets are the
 /// caller's to restore, as after any other solve.
 priv fn same_inputs(mut c:Ctx,s:css.Styles,db:fonts.FontDb,now:Shared) -> bool {
-    if c.previous.is_empty() || c.old.is_empty() || c.t.cut || c.old[0].cut || c.previous[0].moved { return false }
+    if c.previous.is_empty() || c.old.is_empty() || !may_republish(c) { return false }
     let held:view Shared = c.previous[0].shared
     let n = c.t.boxes.len()
-    if held.made.len() != n || c.old[0].boxes.len() != n || c.ifcs.len() != c.previous[0].ifcs.len() || c.taken != c.ifcs.len() ||
+    if held.made.len() != n || c.ifcs.len() != c.previous[0].ifcs.len() || c.taken != c.ifcs.len() ||
         c.runs.len() != c.previous[0].runs.len() ||
         held.quirks != now.quirks || held.quirky_lines != now.quirky_lines || held.scale != now.scale || held.viewport != now.viewport ||
         held.shapes || now.shapes || c.t.generated.len() != c.old[0].generated.len() ||
