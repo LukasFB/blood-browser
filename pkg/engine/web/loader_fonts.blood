@@ -191,8 +191,13 @@ priv fn read_font_file(mut h: Host, ix: u32, sampled: bool = false) {
     let id = h.io.local_id()
     h.loads.insert(id.raw, Pending { doc: 0, what: .FontFile(FontRead { ix, sampled }) })
     h.font.reading += 1
+    let size = h.font.files[ix].size
     let sample: Option<net.FileSample> = if sampled {
-        .Some(net.FileSample { size: h.font.files[ix].size, head: FONT_HEAD, tail: FONT_TAIL })
+        .Some(net.FileSample { size, head: FONT_HEAD, tail: FONT_TAIL })
+    } else if h.font.phase is .Ready && size > FONT_HEAD + FONT_TAIL {
+        // The size came from the font index. Read the entire range into one
+        // buffer, avoiding successive large allocations for a collection.
+        .Some(net.FileSample { size, head: size, tail: 0 })
     } else { .None }
     h.io.send(.ReadFile { id, path: h.font.files[ix].path.clone(), sample })
 }
