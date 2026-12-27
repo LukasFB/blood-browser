@@ -105,6 +105,25 @@ test "input: a subsequent click moves the caret after focus selection" {
     p.click("#x")?
     assert p.evaluate("x.selectionStart===x.selectionEnd&&x.selectionStart>0")? == "true"
 }
+test "input: auto and hint popovers light-dismiss without dismissing manual or invoker targets" {
+    let p = input_page("<button id=open popovertarget=pop><span>open</span></button><button id=outside>outside</button><div id=pop popover style='position:absolute;top:100px'><button id=inside>inside</button></div><div id=manual popover=manual style='position:absolute;top:200px'>manual</div><div id=hint popover=hint style='position:absolute;top:300px'>hint</div>")?
+    defer p.close()
+    p.click("#open span")?
+    assert p.evaluate("pop.matches(':popover-open')")? == "true"
+    p.click("#inside")?
+    assert p.evaluate("pop.matches(':popover-open')")? == "true"
+    p.click("#open span")?
+    assert p.evaluate("!pop.matches(':popover-open')")? == "true"
+    p.click("#open")?
+    assert p.evaluate("pop.matches(':popover-open')")? == "true"
+    let _ = p.evaluate("outside.onclick=()=>pop.showPopover()")?
+    p.click("#outside")?
+    assert p.evaluate("pop.matches(':popover-open')")? == "true"
+    let _ = p.evaluate("outside.onclick=null;manual.showPopover();hint.showPopover()")?
+    p.click("#outside")?
+    assert p.evaluate("!pop.matches(':popover-open')&&!hint.matches(':popover-open')&&manual.matches(':popover-open')")? == "true"
+}
+
 test "input: preactivation runs before capture, canceled clicks roll back" {
     let p = input_page("<input type=checkbox id=x>")?
     defer p.close()
