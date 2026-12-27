@@ -101,3 +101,21 @@ test "alloc_slow reuses earlier retired runs beyond the last 8 instead of growin
     let _ = rt.new_array_sized(3000)
     assert rt.heap.len() == heap_before
 }
+
+test "large cell growth preserves rooted data and only charges initialized words" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.set_heap_limit(128 * 1024 * 1024)
+    let held = rt.new_array([Value.int(42)])
+    let root = rt.root(held)
+    rt.collect()
+    let initial = rt.live_bytes
+    for _i in 0..7 { let _ = rt.new_array_sized(800000) }
+    assert rt.heap.len() * 8 >= 42 * 1024 * 1024
+    assert rt.debt < 48 * 1024 * 1024
+    if std.os.target() is .MacOs { assert rt.heap.cap() * 8 >= rt.heap_limit }
+    rt.collect()
+    assert rt.live_bytes < initial + 1024 * 1024 && !rt.out_of_memory
+    assert rt.get(held, Key.index(0))? == Value.int(42)
+    rt.unroot(root)
+}
