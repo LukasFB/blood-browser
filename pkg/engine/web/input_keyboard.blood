@@ -114,10 +114,11 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
     if k.key != "Escape" { dialog_gesture(mut rt.host) }
     if n.is_some() { input_focus(mut rt, n) }
     let target = key_node(rt.host)
+    let tab_from = if k.key == "Tab" { input_focused(rt.host) } else { base.NO_NODE }
     if key_notify(mut rt, target, "keydown", k) {
         let current = key_node(rt.host)
         if k.character == 0 || k.ctrl || k.meta || k.alt || key_notify(mut rt, current, "keypress", k) {
-            key_default(mut rt, current, k)
+            key_default(mut rt, current, k, tab_from)
         }
     }
     let up = key_node(rt.host)
@@ -240,8 +241,13 @@ priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
     }
 }
 
-priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
-    if k.key == "Tab" && !k.ctrl && !k.alt && !k.meta { let from = input_focused(rt.host); input_tab(mut rt, from, k.shift); return }
+priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke, tab_from: base.NodeId) {
+    if k.key == "Tab" && !k.ctrl && !k.alt && !k.meta {
+        // A keydown listener can blur the field without cancelling Tab.
+        let from = input_focused(rt.host)
+        input_tab(mut rt, if from.is_some() { from } else { tab_from }, k.shift)
+        return
+    }
     if edit_shortcut(mut rt, n, k) { return }
     if k.key == "Escape" {
         if drop_drag(mut rt) { return }
