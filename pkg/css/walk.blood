@@ -458,12 +458,17 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
     }
     let a = doc.at(top).parent
     let initial = PathFilter {}
+    let root_of_top = top
     while a.is_some() {
+        root_of_top = a
         if doc.at(a).kind is .Element {
             let _ = mark_element(mut initial, doc, doc.at(a))
         }
         a = doc.at(a).parent
     }
+    // Every element traversed here has this root. Shadow walks have
+    // their own Work. Detached subtrees retain the membership checks.
+    work.rooted = root_of_top == tree
     if depth != 0 {
         let host = doc.at(top).host
         let _ = mark_element(mut initial,doc,doc.at(host))
@@ -526,6 +531,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                 subject = mark_element(mut child,doc,doc.at(n))
                 masks.push(child)
             } else { subject = own_bits(doc,doc.at(n)) }
+            work.subject = n
+            work.bits = subject
             collect(e, doc, n, universal, tree, masks[level], subject, ordinal, st, mut hits, mut left, mut work)
             if e.index.tags.get_view(doc.atoms.text(el.name)) is .Some(rs) {
                 if rs.len() >= 12 && rs.len() <= remaining && !by_tag.contains(el.name.ix) {

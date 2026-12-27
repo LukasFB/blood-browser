@@ -17,6 +17,9 @@ priv struct Selector {
     // other nodes besides descendants. Accumulate while parsing, including
     // decoded attribute names and surviving nested selector branches.
     inline_deps: u8 = 0
+    // A necessary name on the subject of a nested selector. Bit zero
+    // is always set by the caller, including for arms with no key.
+    subject_bit: u8 = 0
     /// Of an argument of `:has()`: a hash of its text, to remember answers by. 0 when they hang on more than
     /// the tree and the one who asks.
     uid: u64 = 0
@@ -334,6 +337,9 @@ priv fn complex_sel(s: Src, start: u32, end: u32, d: u32, relative: bool) -> Opt
         skip_ws(s, mut i, end)
         if i == end && sel.parts.is_empty() { sel.parts.reserve(1) }
         sel.parts.push(move c)
+    }
+    if d != 0 && !relative {
+        sel.subject_bit = (key_of(sel.parts[sel.parts.len() - 1]) & 63).to_u8()
     }
     if relative && s.prefixes.is_empty() && !scoped_inside(sel) { sel.uid = text_id(span_text(s,start,end)) }
     .Some(move sel)
