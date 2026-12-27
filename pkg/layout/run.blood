@@ -300,11 +300,9 @@ priv fn position(mut c: Ctx, b: u32) {
         return
     }
     let cb = c.w[b].cb
-    let r = c.t.page_rect(cb)
-    let from = c.t.page_rect(c.t.boxes[b].origin)
     let bd = c.t.boxes[cb].scroll_edges()
-    let cw = fmax(0.0,r.w - bd.l - bd.r)
-    let ch = fmax(0.0,r.h - bd.t - bd.b)
+    let cw = fmax(0.0,c.t.boxes[cb].w - bd.l - bd.r)
+    let ch = fmax(0.0,c.t.boxes[cb].h - bd.t - bd.b)
     if c.grid_area.get_view(b) is .Some(area) {
         bd.l = area.x
         bd.t = area.y
@@ -318,8 +316,17 @@ priv fn position(mut c: Ctx, b: u32) {
     c.edges(b,cw)
     let m = c.t.boxes[b].margin
     let x = c.w[b]
-    let sx = from.x - r.x - bd.l + x.sx
-    let sy = from.y - r.y - bd.t + x.sy
+    // Only an axis with two auto insets uses the static position.
+    // The horizontal one also affects the available width.
+    let sx:f32 = 0.0
+    let sy:f32 = 0.0
+    if (l.is_nan() && right.is_nan()) || (t.is_nan() && bottom.is_nan()) {
+        let origin = c.t.boxes[b].origin
+        let r = c.t.page_rect(cb)
+        let from = if origin == cb { r } else { c.t.page_rect(origin) }
+        sx = from.x - r.x - bd.l + x.sx
+        sy = from.y - r.y - bd.t + x.sy
+    }
     // Without insets the room is what there is from its static position, on both sides of a centre.
     let room = if !l.is_nan() || !right.is_nan() { cw - or_else(l,0.0) - or_else(right,0.0) }
         else if x.ex == 0 { cw - sx } else if x.ex == 2 { sx } else { 2.0 * fmin(sx,cw - sx) }
