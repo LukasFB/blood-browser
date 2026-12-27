@@ -41,6 +41,25 @@ priv fn nothing_dangles(t: js.ast.Program) -> bool {
     ok
 }
 
+test "a large late compile releases scratch space and preserves the next function and source" {
+    let rt = stressed(false)?
+    defer rt.close()
+    let big = "function big(){return [${std.text.repeat("1.5,", 65536)}].length}"
+    let source = "$big function later(x){return x+1}"
+    let _ = rt.eval_script(source, "bundle.js")?
+    rt.collect()
+    assert !rt.units[0].tree.is_whole()
+    rt.gc_stress = false
+    assert rt.eval_script("big()", "first")? == Value.int(65536)
+    assert rt.units[0].tree.nodes.cap() < 65536
+    assert rt.units[0].tree.lists.cap() < 65536
+    assert rt.units[0].tree.nums.cap() < 65536
+    assert rt.units[0].tree.text().eq(source)
+    let text = rt.eval_script("big.toString()", "source")?
+    assert rt.to_text(text)? == big
+    assert rt.eval_script("later(41)", "second")? == Value.int(42)
+}
+
 test "without the tree: a nested function, arrow and closure whose outer function ran before" {
     runs_late("function outer(a){let n=a;function inner(b){let m=b;return ()=>{let k=1;return n+m+k++ +(function(){return n})()}} return {inner,arrow:(x,y=()=>n+x)=>{n++;return [x,y(),n]}}} var o=outer(1),i=o.inner(2);",
         "JSON.stringify([i(),i(),o.arrow(5),o.inner(7)(),outer(9).arrow(1)])",
