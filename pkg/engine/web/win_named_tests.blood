@@ -17,6 +17,42 @@ test "window names stay live across rename, reordering, shadowing and removal" {
         """)? == js.TRUE
 }
 
+test "an unknown window key skips the walk and can later name different live lists" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("<form><input><input></form>", "https://example.test/")
+    install_bindings(mut rt, false)
+    let before = rt.host.view.scripts.named_shape
+    let body = rt.host.doc.find(rt.host.doc.root, base.atom.BODY)
+    let host = rt.host.doc.create_element("div")
+    rt.host.doc.append(body, host)
+    assert before != rt.host.doc.shape
+    assert win_eval(mut rt, "window.freshWindowKey === undefined && !('freshWindowKey' in window)")? == js.TRUE
+    assert rt.host.doc.atoms.find("freshWindowKey").is_none()
+    assert rt.host.view.scripts.named_shape == before
+    assert win_eval(mut rt, """
+        (() => {
+            const k = 'freshWindowKey', f = document.querySelector('form'), a = f[0], b = f[1];
+            let calls = 0;
+            const key = { toString() { calls++; f.name = a.id = b.name = k; return k } };
+            const page = window[key], fields = f[k];
+            if (calls !== 1 || !(page instanceof HTMLCollection) || !(fields instanceof RadioNodeList)) return false;
+            if (page.length !== 2 || page[0] !== f || page[1] !== a) return false;
+            if (fields.length !== 2 || fields[0] !== a || fields[1] !== b) return false;
+            Object.defineProperty(window, k, { value: 42, configurable: true });
+            document.querySelector('div').attachShadow({mode:'open'}).appendChild(a);
+            if (window[k] !== 42) return false;
+            delete window[k];
+            if (page.length !== 1 || page[0] !== f || window[k] !== f) return false;
+            if (fields.length !== 1 || fields[0] !== b || f[k] !== b) return false;
+            f.removeAttribute('name');
+            if (page.length !== 0 || k in window) return false;
+            b.removeAttribute('name');
+            return fields.length === 0 && f[k] === b && f.elements.namedItem(k) === null;
+        })()
+        """)? == js.TRUE
+}
+
 test "frame name lookup uses tree order and excludes detached owners" {
     let h = Host.offline()?
     defer h.close()
