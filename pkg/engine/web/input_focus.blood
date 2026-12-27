@@ -40,8 +40,12 @@ priv fn input_focus(mut rt: js.Runtime, n: base.NodeId) {
 }
 
 priv fn input_focus_options(mut rt: js.Runtime, n: base.NodeId, visible: bool, reveal: bool = false) {
+    let _ = focus_and_watch_selection(mut rt, n, visible, reveal)
+}
+
+priv fn focus_and_watch_selection(mut rt: js.Runtime, n: base.NodeId, visible: bool, reveal: bool) -> bool {
     let old = input_focused(rt.host)
-    if n == old { return }
+    if n == old { return false }
     rt.host.html_api.focus_moves += 1
     let at = rt.host.at
     if old.is_some() {
@@ -54,7 +58,7 @@ priv fn input_focus_options(mut rt: js.Runtime, n: base.NodeId, visible: bool, r
             focus_event(mut rt, old, "focusout", true, n)
         }
     }
-    if n.is_none() || !connected(rt.host.doc, n) || input_focused(rt.host).is_some() { return }
+    if n.is_none() || !connected(rt.host.doc, n) || input_focused(rt.host).is_some() { return false }
     focus_window(mut rt)
     rt.host.html_api.focused.insert(at, n)
     html_flag(mut rt.host.doc, n, dom.F_FOCUS, true)
@@ -63,8 +67,15 @@ priv fn input_focus_options(mut rt: js.Runtime, n: base.NodeId, visible: bool, r
     // The focus listener observes the revealed target and may deliberately
     // restore its scroller. Do not undo that choice after focusin.
     if reveal { scroll_to_show(mut rt.host, n, .None, .Center, .Center, false, true) }
+    // Sample after focus_selection installs the default caret. Preserve only
+    // changes made by the synchronous focus and focusin listeners.
+    let editor = editing_host(rt.host.doc, n) == n
+    let before = rt.host.dom.selection.range
+    let anchor = if editor { ends(rt, true) } else { Bound {} }
+    let tip = if editor { ends(rt, false) } else { Bound {} }
     focus_event(mut rt, n, "focus", false, old)
     if input_focused(rt.host) == n { focus_event(mut rt, n, "focusin", true, old) }
+    editor && (before != rt.host.dom.selection.range || anchor != ends(rt, true) || tip != ends(rt, false))
 }
 
 /// One element of a window has the focus. Documents around this one show the frame it's in as active,
@@ -111,9 +122,9 @@ priv fn can_focus(d: dom.Document, n: base.NodeId) -> bool {
     HTMLOrSVGOrMathMLElement_tab_index(d, n) >= 0 || editing_host(d, n) == n
 }
 
-priv fn focus_mouse(mut rt: js.Runtime, n: base.NodeId) {
+priv fn focus_mouse(mut rt: js.Runtime, n: base.NodeId) -> bool {
     let at = n
     while at.is_some() && !can_focus(rt.host.doc, at) { at = rt.host.doc.at(at).parent }
     let ring = at.is_some() && (html_tag(rt.host.doc, at) is "input" | "textarea" || ElementContentEditable_is_content_editable(rt.host.doc, at))
-    input_focus_options(mut rt, at, ring)
+    focus_and_watch_selection(mut rt, at, ring, false)
 }

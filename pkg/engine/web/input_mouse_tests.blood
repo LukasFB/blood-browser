@@ -155,3 +155,31 @@ test "cancelling mousedown leaves a contenteditable selection alone" {
     p.click_at(90.0, 20.0)?
     assert p.evaluate("getSelection().anchorOffset")? == "4"
 }
+
+test "click preserves a contenteditable range made by a focus handler" {
+    let p = input_page("<div id=x contenteditable onfocus='getSelection().selectAllChildren(this)'>Text</div>")?
+    defer p.close()
+    p.click("#x")?
+    assert p.evaluate("getSelection().toString()")? == "\"Text\""
+    p.press("a")?
+    assert p.evaluate("x.textContent")? == "\"a\""
+}
+
+test "only the focusing click preserves an explicit collapsed editor caret" {
+    let p = input_page("<div id=x contenteditable onfocus='getSelection().collapse(this.firstChild,1)'>Text</div>")?
+    defer p.close()
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "1"
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "4"
+}
+
+test "clicking a nested range input commits its changed value once" {
+    let p = input_page("<div id=x contenteditable><input id=slider type=range min=0 max=100 value=0></div>")?
+    defer p.close()
+    let _ = p.evaluate("slider.onchange=()=>window.changed=(window.changed||0)+1")?
+    p.click("#slider")?
+    assert p.evaluate("window.changed")? == "1"
+    let _ = p.evaluate("slider.blur()")?
+    assert p.evaluate("window.changed")? == "1"
+}

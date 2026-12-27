@@ -120,11 +120,11 @@ priv fn input_down(mut rt: js.Runtime, node: base.NodeId, count: i32) -> (bool, 
     let preserve_selection = if go {
         let field = if is_field(rt.host.doc, node) { field_ix(mut rt.host, node) } else { 0 }
         let selection = if is_field(rt.host.doc, node) { rt.host.html_api.data[field].selection_moves } else { 0 }
-        focus_mouse(mut rt, node)
+        let editor_selection = focus_mouse(mut rt, node)
         // Focusing runs user focus handlers synchronously.  A handler may set a
         // text-control selection (for example with select()); the first click
         // must not immediately replace that deliberate selection with a caret.
-        let unchanged = !is_field(rt.host.doc, node) || rt.host.html_api.data[field].selection_moves == selection
+        let unchanged = if is_field(rt.host.doc, node) { rt.host.html_api.data[field].selection_moves == selection } else { !editor_selection }
         if input_focused(rt.host) == node && unchanged {
             mouse_caret(mut rt, node, count)
         }
@@ -150,13 +150,17 @@ priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     if rt.host.doc.has_attr(node, base.atom.DISABLED) { return }
     let (compat, go, preserve_selection) = input_down(mut rt, node, count)
     // Whole clicks and individual button presses place the caret alike. Keep
-    // the #223 focus-handler selection invariant too.
+    // any selection made in a focus listener, and commit a slider on release.
+    let slid = false
     if go && !preserve_selection && ElementContentEditable_is_content_editable(rt.host.doc, node) {
         let at = rt.host.events.input.point
         press_select(mut rt, node, Pointer { at, count })
+        slid = rt.host.events.input.press.is_some() && is_slider(rt.host.doc, node)
         rt.host.events.input.press = .None
     }
     input_up(mut rt, node, node, count, compat)
+    if !connected(rt.host.doc, node) { return }
+    if slid { input_commit(mut rt, node) }
     if !connected(rt.host.doc, node) { return }
     let _ = mouse_notify(mut rt, node, "click", count, base.NO_NODE)
     if count == 2 { let _ = mouse_notify(mut rt, node, "dblclick", 2, base.NO_NODE) }
