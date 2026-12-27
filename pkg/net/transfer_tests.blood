@@ -28,3 +28,24 @@ test "the tap leaves out files the engine reads for itself" {
     h.observe_local(.Done {id:page,bytes:[1,2,3]})
     assert h.tap.notes.len() == 1 && h.tap.notes[0] is .Done {bytes,..} && bytes.len()==3
 }
+
+test "an early local read bypasses the tap while an intercepted request stays held" {
+    let h = Handle.offline()?
+    defer h.close()
+    let tx = h.rx.sink()
+    defer tx.release()
+    h.tap.mode = .Hold
+    h.tap.bodies = true
+    let held = h.start(Request { url: "http://example.test/held" })
+    let local = h.local_id()
+    let remote = h.fresh_id()
+    let at = h.tap.notes.len()
+    let _ = tx.send(.Done { id: local, bytes: [3,4] })
+    assert h.next(TAP_PATIENCE + 1) is .Some(.Done { id, bytes }) && id == local && bytes == [3,4]
+    assert h.tap.notes.len() == at
+    let _ = tx.send(.Done { id: remote, bytes: [1,2] })
+    assert h.next(TAP_PATIENCE + 1) is .Some(.Done { id, bytes }) && id == remote && bytes == [1,2]
+    assert h.tap.notes.len() == at + 1
+    assert h.tap.notes[at] is .Done { id, bytes, .. } && id == remote && bytes == [1,2]
+    assert h.withhold(held)
+}
