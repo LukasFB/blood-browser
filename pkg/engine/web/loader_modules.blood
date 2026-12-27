@@ -113,12 +113,24 @@ priv fn runnable(s: Scripts, ix: u32) -> bool {
     execution_order(s, ix).is_some()
 }
 
+priv const MODULE_IMPORT_LIMIT: u64 = 1024
 
 priv fn module_dependency(mut h: Host, url: str, json: bool) -> u32 {
     if h.view.scripts.modules.lookup(url) is .Some(dep) {
         return if h.view.scripts.items[dep].json == json { dep } else { NO_SLOT }
     }
-    if h.view.scripts.modules.len() >= 1024 { h.note("too many module imports"); return NO_SLOT }
+    if h.view.scripts.modules.len() >= MODULE_IMPORT_LIMIT {
+        if !h.view.scripts.module_limit_reported {
+            h.view.scripts.module_limit_reported = true
+            h.note("too many module imports")
+            if h.tools.on {
+                h.tools.events.push(.Log { doc: h.at, source: "javascript", level: "error",
+                    text: "Module import refused: module map reached its limit of $MODULE_IMPORT_LIMIT entries.",
+                    url: "", failed: 0 })
+            }
+        }
+        return NO_SLOT
+    }
     let dep = h.view.scripts.items.len().to_u32()
     h.view.scripts.modules.insert(base.own(url), dep)
     h.view.scripts.items.push(Script {

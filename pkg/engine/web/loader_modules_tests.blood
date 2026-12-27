@@ -50,3 +50,29 @@ test "a module that didn't come is the element's affair, one with wrong code or 
         assert said.contains(want[i - 1])
     }
 }
+
+test "module map exhaustion reports one browser diagnostic without failing a network request" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.scripts = true
+    rt.host.tools.on = true
+    for i in 0..MODULE_IMPORT_LIMIT {
+        let url = "https://example.test/$i.js"
+        rt.host.view.scripts.modules.insert(url.clone(), i.to_u32())
+        rt.host.view.scripts.items.push(Script {
+            node: base.NO_NODE, order: .Dependency, module: true, external: true
+            state: .Done, src: "", url: move url
+        })
+    }
+    let root = rt.host.view.scripts.items.len().to_u32()
+    let active = rt.host.active
+    assert module_dependency(mut rt.host, "https://example.test/0.js", false) == 0
+    assert module_dependency(mut rt.host, "https://example.test/0.js", true) == NO_SLOT
+    assert rt.host.tools.events.is_empty()
+    rt.host.set_content("<script type=module>import './extra.js'</script>", "https://example.test/")
+    assert runnable(rt.host.view.scripts, root) && !graph_loaded(rt.host.view.scripts, root)
+    assert import_request(mut rt.host, "https://example.test/another.js", false) == NO_SLOT
+    assert rt.host.active == active && rt.host.view.scripts.modules.len() == MODULE_IMPORT_LIMIT
+    assert rt.host.tools.events.len() == 1
+    assert rt.host.tools.events[0] is .Log { text, level, failed, .. } && level == "error" && failed == 0 && text.contains("Module import refused")
+}

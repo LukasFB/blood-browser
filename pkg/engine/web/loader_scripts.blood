@@ -60,6 +60,7 @@ pub struct Scripts {
     pub ignore_destructive_writes: bool = false
     pub current: base.NodeId = base.NO_NODE
     pub modules: Map<str, u32> = Map.new()
+    module_limit_reported: bool = false
     pub imports: Map<str, str> = Map.new()
 }
 
