@@ -156,6 +156,11 @@ priv fn nth_index(t: TestSel, count: i64) -> bool {
 /// What goes along with a match: how many compounds may still be tried, and what `:has()` found out.
 priv struct Work {
     left:u32 = 0
+    // Valid only on the current element of the style walk. Recursive
+    // tests on siblings, ancestors or other trees need the full matcher.
+    subject:base.NodeId = base.NO_NODE
+    bits:u64 = 0
+    rooted:bool = false
     /// The tree that `has` is about, or none to keep nothing. It holds while the document stands still.
     tree:base.NodeId = base.NO_NODE
     has:Map<u64,Answers> = Map.new()
@@ -245,7 +250,8 @@ priv fn relative_ok(d: dom.Document, n: base.NodeId, sub: SelectorList, depth: u
     for s in sub.items {
         if s.parts.len() < 2 { continue }
         let sib = s.parts[1].comb is '+' | '~'
-        let keep = s.uid != 0 && budget.tree.is_some() && (d.shadows == 0 && budget.tree == d.root && d.is_inclusive_ancestor(d.root,n) || d.root_of(n) == budget.tree)
+        let keep = s.uid != 0 && budget.tree.is_some() && (budget.rooted && n == budget.subject ||
+            d.shadows == 0 && budget.tree == d.root && d.is_inclusive_ancestor(d.root,n) || d.root_of(n) == budget.tree)
         if keep && budget.has.get_view(s.uid) is .Some(a) && !a.made && !a.dear && a.spent > d.nodes.len() { find_answers(d, s, depth, mut budget) }
         if keep && budget.has.get_view(s.uid) is .Some(a) && a.made {
             if a.whole { if a.yes.contains(n.ix) { return true }; continue }
@@ -435,8 +441,17 @@ priv fn right_at(d: dom.Document, n: base.NodeId, s: Selector, ix: u64, scope: b
 }
 
 priv fn any_sel(d: dom.Document, n: base.NodeId, list: SelectorList, scope: base.NodeId, depth: u32, mut budget: Work) -> bool {
+    let bits = if n == budget.subject && n.is_some() { budget.bits | 1 } else { std.u64.MAX }
     for s in list.items {
-        if s.pseudo is .None && right(d, n, s, s.parts.len() - 1, scope, depth, mut budget) { return true }
+        if !(s.pseudo is .None) { continue }
+        if bits & (1u64 << s.subject_bit) == 0 {
+            // A missing tag, ID, class or attribute fails before any
+            // predicate or combinator. Charge exactly that one compound.
+            if depth >= 96 || budget.left == 0 { return false }
+            budget.left -= 1
+            continue
+        }
+        if right(d, n, s, s.parts.len() - 1, scope, depth, mut budget) { return true }
     }
     false
 }

@@ -112,3 +112,59 @@ test "the bucket proves one key only, not a second class, tag or ancestor" {
     assert computed_text(st,a,.None,"width") == "19px"
     assert computed_text(st,a,.None,"height") == "42px"
 }
+
+test "nested selector filters follow the current element through updates and relatives" {
+    let d = dom.Document.new()
+    let root = d.create_element("section")
+    let a = d.create_element("div")
+    let b = d.create_element("span")
+    d.append(d.root,root)
+    d.append(root,a)
+    d.append(root,b)
+    d.set_attr(root,base.atom.CLASS,"parent")
+    d.set_attr(a,base.atom.CLASS,"signal")
+    d.set_attr(b,base.atom.ID,"item")
+    let e = Engine.new(Media {})
+    e.set_selective_updates(true)
+    e.set_sheets([parse_sheet("""
+    :is(.absent, .parent > #item):not(.off, [hidden]) { width:21px }
+    :where(.absent, .signal) + :is(div, span) { height:32px }
+    section:has(> :is(.absent, .signal)) { padding-left:9px }
+    :is(.absent, :first-child) { margin-left:6px }
+    ""","")])
+    let st = e.style_all(mut d)
+    assert computed_text(st,b,.None,"width") == "21px"
+    assert computed_text(st,b,.None,"height") == "32px"
+    assert computed_text(st,root,.None,"padding-left") == "9px"
+    assert computed_text(st,a,.None,"margin-left") == "6px"
+    d.log_mutations = true
+    d.set_attr(a,base.atom.CLASS,"gone")
+    d.set_attr(b,base.atom.CLASS,"off")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "auto"
+    assert computed_text(st,b,.None,"height") == "auto"
+    assert computed_text(st,root,.None,"padding-left") == "0px"
+    d.set_attr(b,base.atom.CLASS,"signal")
+    e.restyle(mut d,mut st)
+    assert computed_text(st,b,.None,"width") == "21px"
+    assert computed_text(st,root,.None,"padding-left") == "9px"
+}
+
+test "nested selector misses preserve work limits, quirks folding and collisions" {
+    let d = dom.Document.new()
+    let a = d.create_element("div")
+    d.append(d.root,a)
+    d.quirks = .Yes
+    d.set_attr(a,base.atom.CLASS,"Found")
+    let list = parse_selector(":is(.absent, .other, .found)")?
+    for bits in [own_bits(d,d.at(a)),std.u64.MAX] {
+        for left in 0..6 {
+            let slow = Work { left:left.to_u32() }
+            let fast = Work { left:left.to_u32(),subject:a,bits }
+            let expected = any_sel(d,a,list,d.root,0,mut slow)
+            assert any_sel(d,a,list,d.root,0,mut fast) == expected
+            assert expected == (left >= 4)
+            assert fast.left == slow.left
+        }
+    }
+}
