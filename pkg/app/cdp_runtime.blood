@@ -64,10 +64,11 @@ priv fn run_code(mut rt: js.Runtime, code: Code, mut made: Option<js.Root>) -> j
             let this = arg_value(mut rt, on)
             let values: Vec<js.Value> = []
             for a in args { values.push(arg_value(mut rt, a)) }
-            // The call keeps its function and arguments on the stack.
+            // The call holds f, this and every argument on the stack. A closed
+            // call would pin the previous command's garbage until a full GC.
             let held = rt.relax()
             defer { rt.restrict(held) }
-            rt.call(f, this, values)?
+            rt.call_open(f, this, values)?
         }
     }
 }
