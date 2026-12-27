@@ -41,7 +41,7 @@ pub fn Io.ws_open(mut io: Io, inspect: bool, id: ReqId, url: str, protocols: Vec
         if !header_ok(Header { name: protocols[i].clone(), value: "" }) { io.refuse(id, .Protocol, "invalid WebSocket protocol"); return }
         for j in 0..i { if protocols[i] == protocols[j] { io.refuse(id, .Protocol, "duplicate WebSocket protocol"); return } }
     }
-    if secure || io.config.proxy_to(secure) is .Some(_) { io.load_roots() }
+    if secure || io.config.proxy_to(secure) is .Some(_) { request_roots(mut io) }
     let nonce: [u8; 16] = [0u8; 16]
     io.rng.take(mut nonce)
     let host = u.host.clone()

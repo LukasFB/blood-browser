@@ -2,7 +2,7 @@
 ///
 /// Three tables hold everything: jobs (a page's request, across its redirects and retries), groups
 /// (one origin with its waiting jobs and open connections) and connections. They name each other
-/// by index. Nothing blocks but local file reads and loading the system's certificates.
+/// by index. Direct macOS connections without extra CA files load system roots off the poller.
 ///
 /// Work never calls back up the stack: what must happen to another table is noted (`Io.dirty`) and
 /// done by the loop, so a failing connection can't re-enter the code that is using it.
@@ -116,6 +116,8 @@ pub linear struct Io {
     roots_loaded: i64 = 0
     roots_insecure: bool = false
     roots_custom_ca: bool = false
+    roots_requested: bool = false
+    root_epoch: u64 = 0
     root_checks: Vec<RootCheck>
     jar: Jar
     cache: Cache
@@ -200,7 +202,7 @@ pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move n
 
 /// The thread's body: answer commands until `Quit`.
 pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks } {
     let _ = run_cycle(config, cmds, events, boot, .None)
 }
 
@@ -208,12 +210,13 @@ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync
 /// Report failed boot or poller shutdown to the process supervisor.
 /// `bell` is for a page that waits on a poller of its own.
 pub fn run_cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, move bell: Option<net.Bell>) -> bool
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks } {
     match move (try io_open(config, events, boot)) {
-        .Ok(io) => {
+        .Ok((io, wake)) => {
             let left = io
             net.drop_bell(std.mem.replace(mut left.bell, move bell))
-            io_loop(mut left, cmds)
+            drive_io(mut left, cmds, wake)
+            wake.release()
             let stopped = left.quit
             left.close()
             stopped
@@ -237,7 +240,7 @@ priv fn send_boot(boot: std.sync.Channel<net.Boot>, move w: std.sys.Waker, ms: f
     }
 }
 
-priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>) -> Io
+priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>) -> (Io, std.sys.Waker)
     needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let rng = Entropy { pool: [], at: 0 }
     let seed: [u8; 32] = [0u8; 32]
@@ -245,11 +248,11 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
     let key: [u8; 16] = [0u8; 16]
     rng.take(mut key)
     let sip = std.crypto.SipKey.from_bytes(key)
-    let opened = try {
+    let (opened, wake) = try {
         let p = std.sys.Poll.open()?
         let w = try p.waker(std.sys.Token { raw: WAKE })
         match move w {
-            .Ok(w) => { send_boot(boot, move w, page_ms(config), seed); p }
+            .Ok(w) => { send_boot(boot, w.share(), page_ms(config), seed); (move p, move w) }
             .Err(e) => { let _ = try std.sys.Poll.close(mut p); fail e }
         }
     } catch {
@@ -259,7 +262,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
             fail std.sys.IoError { kind, path }
         }
     }
-    Io {
+    (Io {
         font_lock: Vec.new_linear<std.os.Fd>()
         config: config.clone(), events: events.share(), bell: .None, poller: move opened
         jobs: [], free_jobs: [], ids: Map.new()
@@ -270,7 +273,7 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
         rng: move rng, now: std.sys.Clock.now(), unix: std.sys.Clock.wall().ns / 1_000_000_000, next: 0
         net_in: std.bytes.Bytes.with_capacity(65_536), quit: false
-    }
+    }, move wake)
 }
 
 priv fn send_dead_boot(boot: std.sync.Channel<net.Boot>, ms: f64, seed: [u8; 32]) {
@@ -310,12 +313,57 @@ pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.
     net.drop_bell(move bell)
 }
 
-priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
+/// Only the system store is built off-thread. No page, config, TLS client or connection
+/// escapes the poller. Even on quit or poll failure, join before disposing of this turn.
+priv fn drive_io(mut io: Io, cmds: std.sync.Channel<net.Cmd>, wake: std.sys.Waker)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks } {
+    while io_loop(mut io, cmds, { wanted => wanted }) {
+        let epoch = io.root_epoch
+        let ready = std.sync.Channel.unbounded<bool>()
+        let resume = scope {
+            let loader = fork {
+                let store = system_store()
+                let _ = ready.send(true)
+                wake.wake()
+                move store
+            }
+            let active = io_loop(mut io, cmds, { wanted => ready.len() != 0 })
+            let store = std.tasks.Task.join_ok(move loader)
+            if active && accept_roots(mut io, epoch, move store) {
+                io.now = std.sys.Clock.now()
+                io.unix = std.sys.Clock.wall().ns / 1_000_000_000
+                if io.now >= io.next { io.tick() }
+                resume_dials(mut io)
+            }
+            active
+        }
+        ready.release()
+        if !resume { break }
+    }
+}
+
+// A completion from an old page or verification policy cannot release new dials.
+priv fn accept_roots(mut io: Io, epoch: u64, move store: tls.TrustStore) -> bool {
+    if epoch != io.root_epoch { return false }
+    io.roots_requested = false
+    install_store(mut io, move store)
+    true
+}
+
+priv fn invalidate_load(mut io: Io) {
+    io.root_epoch += 1
+    io.roots_requested = false
+}
+
+/// Yield before sleeping when a load must start or the current load finished.
+/// False is terminal, including broken pollers where quit stays false.
+priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>, pause: (bool) -> bool) -> bool
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
     let evs: Vec<std.sys.PollEvent> = []
-    while true {
+    loop {
         if !io.root_checks.is_empty_linear() { io.poll_roots() }
         io.settle()
+        if pause(io.roots_requested) { return true }
         io.now = std.sys.Clock.now()
         let wait: Option<u64> = if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
         evs.clear()
@@ -327,7 +375,7 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
                 if io.sockets[i].live { io.ws_broken(i.to_u32(), .Connect, "the network poller failed") }
             }
             refuse_all(cmds, io.events, io.bell, "$e")
-            return
+            return false
         }
         io.now = std.sys.Clock.now()
         io.unix = std.sys.Clock.wall().ns / 1_000_000_000
@@ -347,7 +395,7 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
             }
             if io.quit { break }
         }
-        if io.quit { return }
+        if io.quit { return false }
         if io.now >= io.next { io.tick() }
     }
 }
@@ -535,6 +583,7 @@ priv fn Io.command(mut io: Io, move c: net.Cmd)
                     io.conn_fail(i.to_u32(), .Aborted, "certificate policy changed")
                 }
             }
+            invalidate_load(mut io)
             io.roots.clear()
             io.cache = Cache.new(io.config.cache_bytes, "")
             io.config.insecure = ignore
