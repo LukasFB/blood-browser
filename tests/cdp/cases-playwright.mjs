@@ -310,6 +310,44 @@ t('cookies from fetch and XMLHttpRequest reach the context', async ({ context, p
   }
 });
 t('several contexts and pages', async ({ browser, context, page, base, eq }) => { const c = await browser.newContext(); const p = await c.newPage(); await Promise.all([page.goto(base + '/'), p.goto(base + '/second')]); eq([await page.title(), await p.title()], ['Home', 'Second']); const q = await context.newPage(); eq(context.pages().length, 2); await q.close(); eq(context.pages().length, 1); await c.close(); });
+t('BroadcastChannel across page targets stays within origin and context', async ({ browser, page, context, base, other, eq }) => {
+  const isolated = await browser.newContext();
+  try {
+    const receiver = await context.newPage(), foreign = await context.newPage(), separate = await isolated.newPage();
+    await Promise.all([page.goto(base + '/'), receiver.goto(base + '/second'), foreign.goto(other + '/'), separate.goto(base + '/')]);
+    const listen = () => {
+      window.inbox = [];
+      window.listener = new BroadcastChannel('records');
+      window.unrelated = new BroadcastChannel('another');
+      unrelated.onmessage = () => inbox.push(['wrong-channel']);
+      listener.onmessage = ({ data, origin }) => inbox.push([data.id, data.item?.id, data.self === data, origin]);
+    };
+    await Promise.all([receiver.evaluate(listen), foreign.evaluate(listen), separate.evaluate(listen)]);
+    await page.evaluate(() => {
+      const send = value => {
+        const sender = new BroadcastChannel('records');
+        sender.postMessage(value);
+        sender.close();
+      };
+      const data = { id: 'start', item: { id: 17 } };
+      data.self = data;
+      send(data);
+      data.item.id = 42;
+      send({ id: 'end', item: { id: 18 } });
+    });
+    await receiver.waitForFunction(() => inbox.some(([id]) => id === 'end'));
+    eq(await receiver.evaluate(() => inbox), [['start', 17, true, base], ['end', 18, false, base]]);
+    for (const p of [foreign, separate]) {
+      await p.evaluate(() => {
+        const marker = new BroadcastChannel('records');
+        marker.postMessage({ id: 'local', item: { id: 19 } });
+        marker.close();
+      });
+      await p.waitForFunction(() => inbox.some(([id]) => id === 'local'));
+      eq(await p.evaluate(() => inbox.map(([id]) => id)), ['local']);
+    }
+  } finally { await isolated.close(); }
+});
 t('localStorage is shared in a context', async ({ page, context, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => localStorage.setItem('s', '1')); const p = await context.newPage(); await p.goto(base + '/second'); eq(await p.evaluate(() => localStorage.getItem('s')), '1'); });
 t('localStorage changes notify other same-context tabs without echo or cross-context leakage', async ({ browser, page, context, base, eq }) => {
   await page.goto(base + '/');

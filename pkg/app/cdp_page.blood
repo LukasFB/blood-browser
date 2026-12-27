@@ -538,7 +538,7 @@ priv fn tab_for(tabs: Vec<Cdp>, f: [u8]) -> u64 {
     let op = j_str(v, "op")
     // Worker/frame removal can precede the front's detach message.
     if op == "detach" { return tabs.find_index({ c => has_session(c, n) || c.trace.on && c.trace.session == n }) ?? tabs.len() }
-    if op is "cookies" | "storage_change" { return 0 }
+    if op is "cookies" | "storage_change" | "broadcast" { return 0 }
     let win = if op == "attach" { j_num(v, "win", 0.0).to_u32() } else { n }
     tabs.find_index({ c => c.win == win }) ?? tabs.len()
 }
@@ -731,6 +731,10 @@ priv fn front_says(mut c: Cdp, mut p: web.Page, session: u32, v: std.json.Value)
             let _ = web.replace_image(mut p.host.tools.databases, move item)
         }
         "permissions" => load_grants(mut p, v)
+        "broadcast" => {
+            let sent = j_at(v, "sent").as_u64() ?? return
+            p.host.receive_broadcast(j_str(v, "origin"), j_str(v, "top"), j_str(v, "name"), sent, j_str(v, "cells"))
+        }
         "storage_change" => p.host.receive_storage_change(j_str(v,"origin"),storage_change_value(j_at(v,"key")),storage_change_value(j_at(v,"old")),storage_change_value(j_at(v,"value")),j_str(v,"url"),j_bool(v,"notify",true))
         _ => {}
     }

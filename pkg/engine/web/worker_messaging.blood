@@ -77,7 +77,8 @@ pub fn MessagePort_post_message_2(mut rt: js.Runtime, this: Handle, message: js.
 }
 
 pub fn BroadcastChannel_new(mut rt: js.Runtime, move name: str) -> Handle {
-    rt.host.platform.realm.broadcast_id = rt.host.platform.realm.broadcast_id.wrapping_add(1)
+    // The monotonic clock is shared by the page processes. Keep local creation order on ties.
+    rt.host.platform.realm.broadcast_id = std.num.max(std.perf.now_ns(), rt.host.platform.realm.broadcast_id.wrapping_add(1))
     let id = rt.host.platform.realm.broadcast_id
     rt.host.platform.realm.broadcasts.insert(name.clone(), id)
     add_broadcast_channel(mut rt, BroadcastChannel { name: move name, id })
@@ -89,6 +90,7 @@ pub fn BroadcastChannel_post_message(mut rt: js.Runtime, this: Handle, message: 
     let data = clone_value(mut rt, message)?
     let name = BroadcastChannel_name(rt, this)
     let origin = doc_location_origin(rt.host.doc)
+    let sent = std.perf.now_ns()
     // Take the destination snapshot at send time. An object constructed
     // while the delivery task waits must not see an older message.
     let doc = rt.host.at
@@ -112,7 +114,43 @@ pub fn BroadcastChannel_post_message(mut rt: js.Runtime, this: Handle, message: 
             post_worker(mut rt.host, dest.0, move mail)
         }
     }
+    if rt.host.tools.on && origin != "null" && !rt.host.view.opaque_origin {
+        relay_broadcast(mut rt, data, origin, name, sent)
+    }
     broadcast_here(mut rt, data, name, origin, this.ix, rt.host.platform.realm.broadcast_id)?
+}
+
+@derive(std.Json)
+priv struct BroadcastPacket { op: str, origin: str, top: str, name: str, sent: u64, cells: str }
+
+priv fn relay_broadcast(mut rt: js.Runtime, data: js.Value, origin: str, name: str, sent: u64) {
+    let top = frame_origin(rt.host, frame_top(rt.host, rt.host.at))
+    if top == "null" { return }
+    // Pack the clone, never the caller's object. The context snapshot codec preserves cycles and aliases.
+    let b = Pack {}
+    let root: Option<u32> = try pack_cell(mut rt, mut b, data, 0)
+    if root.is_none() {
+        rt.host.note("BroadcastChannel context snapshot too large or unsupported")
+        return
+    }
+    let cells = std.json.encode<Vec<SavedCell>>(b.nodes)
+    let packet = BroadcastPacket { op: "broadcast", origin: base.own(origin), top, name: base.own(name), sent, cells }
+    let body = std.json.encode(packet)
+    if body.len() > IMAGE_MAX { rt.host.note("BroadcastChannel context snapshot too large"); return }
+    rt.host.tools.tell_front(0, body)
+}
+
+pub fn Host.receive_broadcast(mut h: Host, origin: str, top: str, name: str, sent: u64, cells: str) {
+    if origin == "null" || top == "null" || cells.is_empty() || cells.len() > IMAGE_MAX { return }
+    let old = h.at
+    for d in 0u32..h.documents() {
+        h.enter(d)
+        if h.view.gone || h.view.opaque_origin || !h.platform.realm.broadcasts.contains(name) { continue }
+        if doc_location_origin(h.doc) != origin || frame_origin(h, frame_top(h, d)) != top { continue }
+        let mail = WorkerMail { kind: .Broadcast, worker: NO_SLOT, origin: base.own(origin), channel: base.own(name), before: sent, packed: base.own(cells) }
+        post_worker(mut h, d, move mail)
+    }
+    h.enter(old)
 }
 
 priv fn broadcast_here(mut rt: js.Runtime, data: js.Value, name: str, origin: str, skip: u32, limit: u64) fails { js.Throw } {
