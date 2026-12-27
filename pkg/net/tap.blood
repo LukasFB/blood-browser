@@ -56,7 +56,8 @@ priv const TAP_PATIENCE: u64 = 500_000_000
 
 priv fn tapped_next(mut h: Handle, timeout_ns: u64) -> Option<Event> {
     if h.tap.patient || h.tap.held.is_empty() || timeout_ns <= TAP_PATIENCE { return plain_next(h, timeout_ns) }
-    if plain_next(h, TAP_PATIENCE) is .Some(ev) { return .Some(ev.clone()) }
+    let early = plain_next(h, TAP_PATIENCE)
+    if early.is_some() { return move early }
     let_go(mut h)
     plain_next(h, timeout_ns - TAP_PATIENCE)
 }
