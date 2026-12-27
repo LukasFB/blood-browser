@@ -1,5 +1,108 @@
 namespace css
 
+test "unlogged subtree replacement reuses style storage while moved elements stay live" {
+    replacement_storage(false)
+}
+
+test "logged subtree replacement reuses style storage while moved elements stay live" {
+    replacement_storage(true)
+}
+
+priv fn replacement_storage(logged:bool) {
+    let d = dom.Document.new()
+    let root = d.create_element("main")
+    d.append(d.root,root)
+    let old = d.create_element("section")
+    d.append(root,old)
+    let moved = d.create_element("p")
+    d.set_attr(moved,base.atom.STYLE,"margin-left:27px")
+    d.append(old,moved)
+    for i in 0..900 {
+        let n = d.create_element("p")
+        d.set_attr(n,base.atom.STYLE,"margin-left:${i+100}px")
+        d.append(old,n)
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("p::before{content:'x'}section p{padding-left:6px}","")])
+    let s = e.style_all(mut d)
+    let capacity = s.pool.cap()
+    let before = d.at(old).last
+    assert computed_text(s,moved,.None,"padding-left") == "6px"
+    d.changes.clear()
+    d.log_mutations = logged
+    d.remove(old)
+    d.append(root,moved)
+    let next = d.create_element("section")
+    d.append(root,next)
+    for i in 0..900 {
+        let n = d.create_element("p")
+        d.set_attr(n,base.atom.STYLE,"margin-left:${i+1100}px")
+        d.append(next,n)
+    }
+    if logged { assert d.version - s.version == d.changes.len() && d.changes.len() <= 4096 }
+    e.restyle(mut d,mut s)
+    assert s.of_node[before.ix] == NO_STYLE && style_id(s,before,.Before) == NO_STYLE
+    assert computed_text(s,moved,.None,"margin-left") == "27px"
+    assert computed_text(s,moved,.None,"padding-left") == "0px"
+    assert computed_text(s,d.at(next).last,.None,"margin-left") == "1999px"
+    assert style_id(s,d.at(next).first,.Before) != NO_STYLE
+    assert s.pool.cap() == capacity
+    d.remove(next)
+    d.append(root,old)
+    e.restyle(mut d,mut s)
+    assert computed_text(s,before,.None,"margin-left") == "999px"
+    assert style_id(s,before,.Before) != NO_STYLE
+}
+
+test "unlogged edits reuse older slots while preserving before-change values on attached elements" {
+    let d = dom.Document.new()
+    let root = d.create_element("main")
+    d.append(d.root,root)
+    let nodes:Vec<base.NodeId> = []
+    for i in 0..400 {
+        let n = d.create_element("p")
+        d.set_attr(n,base.atom.STYLE,"--gap:${i+1}px")
+        d.append(root,n)
+        nodes.push(n)
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("p,p::before{margin-left:var(--gap);transition:margin-left 1s}p::before{content:'x'}","")])
+    let s = e.style_all(mut d)
+    let capacity = s.pool.cap()
+    let epoch = s.epoch
+    let untouched = s.of_node[nodes[399].ix]
+    d.log_mutations = false
+    // A large batch with no dead styles should leave the epoch alone.
+    for n in nodes { d.set_attr(n,base.atom.CLASS,"idle") }
+    e.restyle(mut d,mut s)
+    // Fill the headroom with a first batch, leaving its predecessors
+    // unreachable but below the ordinary sweep threshold.
+    let count = (capacity - s.pool.len()) / 2
+    assert count > 1 && count < nodes.len()
+    for i in 0..count { d.set_attr(nodes[i],base.atom.STYLE,"--gap:${i+1000}px") }
+    e.restyle(mut d,mut s)
+    assert s.pool.cap() == capacity && s.pool.len() <= s.enough && s.free.is_empty()
+    assert capacity - s.pool.len() < count && s.epoch == epoch
+    let old = s.of_node[nodes[0].ix]
+    let pseudo = style_id(s,nodes[0],.Before)
+    assert pseudo != NO_STYLE
+    for i in 0..count { d.set_attr(nodes[i],base.atom.STYLE,"--gap:${i+2000}px") }
+    e.restyle(mut d,mut s)
+    assert s.pool[old].margin[3] == LenAuto.Len(.Px(1000.0))
+    assert s.pool[pseudo].margin[3] == LenAuto.Len(.Px(1000.0))
+    assert s.of_node[nodes[399].ix] == untouched
+    for i in 0..count {
+        assert computed_text(s,nodes[i],.None,"margin-left") == "${i+2000}px"
+        assert computed_text(s,nodes[i],.Before,"margin-left") == "${i+2000}px"
+    }
+    assert s.pool.cap() == capacity && s.epoch != epoch
+    // A previous fingerprint must not lead to a repurposed slot.
+    d.set_attr(nodes[0],base.atom.STYLE,"--gap:1px")
+    e.restyle(mut d,mut s)
+    assert computed_text(s,nodes[0],.None,"margin-left") == "1px"
+    assert computed_text(s,nodes[0],.Before,"margin-left") == "1px"
+}
+
 /// Elements that share no style and have both pseudo-elements: three styles a node, as fresh as can be.
 test "a document that needs many styles isn't styled as a whole for every change" {
     let d = dom.Document.new()
