@@ -368,7 +368,12 @@ pub fn Document.note_state(mut d: Document, n: base.NodeId, looks: bool = false)
     d.version += 1
     if d.log_mutations { d.changes.push(.State { target: n, looks }); changed_at(mut d, n, PLACE_STATE) }
 }
-pub fn Document.log_restyle(mut d: Document) { d.changes.clear() }
+
+pub fn Document.log_restyle(mut d: Document) {
+    // Keep room for routine edits. A bulk replacement can leave the journal
+    // much larger than the 4096 changes after_task keeps between tasks.
+    if d.changes.cap() > 4096 { d.changes = [] } else { d.changes.clear() }
+}
 
 /// Take all children of `n` out at once and give them in order. One change is recorded.
 pub fn Document.take_children(mut d: Document, n: base.NodeId) -> Vec<base.NodeId> {
