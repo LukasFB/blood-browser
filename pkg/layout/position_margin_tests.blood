@@ -20,3 +20,33 @@ test "opposing auto margins center a tall positioned box but overflow at inline 
         assert b.margin.l + b.margin.r == -40.0
     }
 }
+
+test "positioned children use the static position separately on each auto axis" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    let container = sized(200.0,100.0)
+    container.position = .Relative
+    container.inset[3] = .Len(.Px(20.0))
+    let outer = add(mut p,root,move container)
+    let inner = sized(110.0,60.0)
+    inner.margin[3] = .Len(.Px(31.0))
+    let nested = add(mut p,outer,move inner)
+    let _ = add(mut p,nested,sized(10.0,17.0))
+    let item = sized(30.0,10.0)
+    item.position = .Absolute
+    item.inset[1] = .Len(.Px(8.0))
+    let right = add(mut p,nested,item.clone())
+    item.inset[2] = .Len(.Pct(25.0))
+    let both = add(mut p,nested,item.clone())
+    item.inset[1] = .Auto
+    let bottom = add(mut p,nested,item.clone())
+    item.inset[2] = .Auto
+    let neither = add(mut p,nested,item.clone())
+    let direct = add(mut p,outer,move item)
+    let t = solve(p)
+    assert rect(t,right) == base.Rect { x:182.0,y:17.0,w:30.0,h:10.0 }
+    assert rect(t,both) == base.Rect { x:182.0,y:65.0,w:30.0,h:10.0 }
+    assert rect(t,bottom) == base.Rect { x:51.0,y:65.0,w:30.0,h:10.0 }
+    assert rect(t,neither) == base.Rect { x:51.0,y:17.0,w:30.0,h:10.0 }
+    assert rect(t,direct) == base.Rect { x:20.0,y:60.0,w:30.0,h:10.0 }
+}
