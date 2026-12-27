@@ -424,10 +424,11 @@ pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
         if rt.host.events.input.keys.contains(k.code) { s.repeat = true } else { rt.host.events.input.keys.push(k.code.clone()) }
     }
     let target = key_node(rt.host)
+    let tab_from = if k.key == "Tab" { input_focused(rt.host) } else { base.NO_NODE }
     if !key_notify(mut rt, target, "keydown", s) { return }
     let now = key_node(rt.host)
     if raw && (s.character != 0 || k.key == "Enter") { return }
-    if s.character == 0 { key_default(mut rt, now, s) } else { user_char(mut rt, k) }
+    if s.character == 0 { key_default(mut rt, now, s, tab_from) } else { user_char(mut rt, k) }
 }
 
 /// The `char` step on its own.
@@ -444,7 +445,7 @@ pub fn user_char(mut rt: js.Runtime, k: Key) {
     if k.text == "\n" { return }
     if s.key.len() > 1 && !(s.key is "Enter") && k.text.len() > 0 && s.character >= ' ' { s.key = k.text.clone() }
     let to = key_node(rt.host)
-    key_default(mut rt, to, s)
+    key_default(mut rt, to, s, base.NO_NODE)
 }
 
 pub fn user_key_up(mut rt: js.Runtime, k: Key) {
