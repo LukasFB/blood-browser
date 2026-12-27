@@ -31,6 +31,33 @@ export class Cdp {
 const get = (url, method = 'GET', headers = {}) => new Promise((yes, no) => { const r = http.request(url, { method, headers }, res => { let b = ''; res.on('data', d => b += d); res.on('end', () => yes({ status: res.statusCode, body: b })); }); r.on('error', no); r.end(); });
 const root = c => c.url.replace(/^ws/, 'http').replace(/\/devtools.*/, '');
 
+t('cancelled presses leave a nested handle in control of the pointer', async ({ cdp, eq }) => {
+  const { send } = await cdp.page();
+  const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
+  const mouse = (type, x, buttons) => send('Input.dispatchMouseEvent', {
+    type, x, y: 20, buttons, button: type === 'mouseMoved' && !buttons ? 'none' : 'left',
+    clickCount: type === 'mouseMoved' ? 0 : 1,
+  });
+  for (const cancel of ['pointerdown', 'mousedown', 'none']) {
+    await evaluate(`document.body.innerHTML =
+      '<div draggable="true" id="box"><div id="handle" style="width:160px;height:66px">resize</div></div>';
+      window.log = [];
+      {
+        const node = document.querySelector('#handle');
+        node.onpointerdown = e => node.setPointerCapture(e.pointerId);
+        node.addEventListener('${cancel}', e => e.preventDefault());
+        node.onpointermove = e => { if (e.buttons === 1) log.push('move'); };
+        node.onpointerup = () => log.push('up');
+        document.querySelector('#box').ondragstart = e => { log.push('drag'); e.preventDefault(); };
+      }`);
+    await mouse('mouseMoved', 20, 0);
+    await mouse('mousePressed', 20, 1);
+    await mouse('mouseMoved', 54, 1);
+    await mouse('mouseReleased', 54, 0);
+    eq(await evaluate('log.join()'), cancel === 'none' ? 'move,drag,up' : 'move,up');
+  }
+});
+
 t('discovery endpoints', async ({ cdp, eq, ok }) => { const v = JSON.parse((await get(root(cdp) + '/json/version')).body); ok(v.webSocketDebuggerUrl.startsWith('ws://') && v['Protocol-Version'] === '1.3'); const l = JSON.parse((await get(root(cdp) + '/json/list')).body); ok(Array.isArray(l) && l.some(x => x.type === 'page')); eq((await get(root(cdp) + '/json/new')).status, 405); });
 t('/json/new, activate and close', async ({ cdp, eq, ok }) => { const p = JSON.parse((await get(root(cdp) + '/json/new?about:blank', 'PUT')).body); ok(p.id && p.webSocketDebuggerUrl); eq((await get(root(cdp) + '/json/activate/' + p.id)).status, 200); eq((await get(root(cdp) + '/json/close/' + p.id)).status, 200); await sleep(100); ok(!JSON.parse((await get(root(cdp) + '/json/list')).body).some(x => x.id === p.id)); });
 t('a web page may not connect', async ({ cdp, ok }) => { const ws = new WebSocket(cdp.url, { origin: 'http://evil.test' }); const e = await new Promise(r => { ws.on('error', r); ws.on('open', () => r(null)); }); ok(e && /403/.test(e.message), e?.message); });
