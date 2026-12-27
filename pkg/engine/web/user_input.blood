@@ -251,8 +251,18 @@ priv fn drop_drag(mut rt: js.Runtime) -> bool {
     true
 }
 
+/// Layout can change the hit target between button packets without a pointer move.
+priv fn button_target(mut rt: js.Runtime, n: base.NodeId, p: Pointer, down: bool) {
+    let input: view InputState = rt.host.events.input
+    let retarget = input.moved && input.point == p.at && input.over != n
+    if !input.dragging && (retarget || (down && p.pen.is_some())) {
+        hold(mut rt, p)
+        pointer_target(mut rt, n, p.at, false)
+    } else { user_move(mut rt, n, p) }
+}
+
 pub fn user_down(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
-    if p.pen.is_some() && !rt.host.events.input.dragging { hold(mut rt, p); pointer_target(mut rt, n, p.at, false) } else { user_move(mut rt, n, p) }
+    button_target(mut rt, n, p, true)
     activate(mut rt.host)
     rt.host.events.input.pressed = n
     rt.host.events.input.backdrop_press = base.NO_NODE
@@ -317,7 +327,7 @@ pub fn user_cancel_press(mut rt: js.Runtime) {
 pub fn user_up(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
     let input: view InputState = rt.host.events.input
     let still = input.dragging && input.over == n && input.point.x == p.at.x && input.point.y == p.at.y
-    if !still { user_move(mut rt, n, p) }
+    if !still { button_target(mut rt, n, p, false) }
     let from = rt.host.events.input.pressed
     let backdrop = rt.host.events.input.backdrop_press
     let light_down = rt.host.events.input.pop_light_down
