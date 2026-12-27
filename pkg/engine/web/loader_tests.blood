@@ -145,6 +145,27 @@ test "font answers that a script's own wait put aside are not waited for again" 
     assert h.notes.is_empty() && h.backlog.len() == 1
 }
 
+test "large installed faces request the full indexed range without changing the index sample" {
+    let queue = std.sync.Channel.new<net.Cmd>(4)
+    defer queue.release()
+    let h = Host.offline()?
+    defer h.close()
+    let old = std.mem.replace(mut h.io.tx, queue.sink())
+    old.release()
+    let size = FONT_HEAD + FONT_TAIL + 17
+    h.font.files.push(net.FontFile { path: "face.ttc", size, mtime: 0 })
+    h.font.phase = .Indexing
+    read_font_file(mut h,0,true)
+    let .Ok(first) = move queue.try_recv() else { assert false; return }
+    let .ReadFile { sample: .Some(ends), .. } = first else { assert false; return }
+    assert ends.size == size && ends.head == FONT_HEAD && ends.tail == FONT_TAIL
+    h.font.phase = .Ready
+    read_font_file(mut h,0)
+    let .Ok(next) = move queue.try_recv() else { assert false; return }
+    let .ReadFile { sample: .Some(full), .. } = next else { assert false; return }
+    assert full.size == size && full.head == size && full.tail == 0
+}
+
 test "an incomplete font index sample gets one full read even if layout stopped waiting" {
     for late in [false, true] {
         let h = Host.offline()?

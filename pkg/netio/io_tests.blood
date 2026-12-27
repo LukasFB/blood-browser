@@ -1,5 +1,18 @@
 namespace net
 
+test "a whole file range includes the last byte and rejects a stale size" {
+    provide { std.sys.Host } {
+        let file = std.fs_ops.TempFile.create("range")?
+        defer file.remove()
+        file.write_all(b"abcdefg")?
+        let range = FileSample { size: 7, head: 7, tail: 0 }
+        let bytes = read_local_file(file.path(), .Some(range))?
+        assert bytes.view_of() == b"abcdefg"
+        file.write_all(b"h")?
+        assert (try read_local_file(file.path(), .Some(range))) is .Err(_)
+    }
+}
+
 test "a file sample reads both ends of the listed file" {
     provide { std.sys.Host } {
         let file = std.fs_ops.TempFile.create("sample")?
