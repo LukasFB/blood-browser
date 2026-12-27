@@ -70,12 +70,10 @@ priv fn focus_and_watch_selection(mut rt: js.Runtime, n: base.NodeId, visible: b
     // Sample after focus_selection installs the default caret. Preserve only
     // changes made by the synchronous focus and focusin listeners.
     let editor = editing_host(rt.host.doc, n) == n
-    let before = rt.host.dom.selection.range
-    let anchor = if editor { ends(rt, true) } else { Bound {} }
-    let tip = if editor { ends(rt, false) } else { Bound {} }
+    let before = rt.host.dom.selection.moves
     focus_event(mut rt, n, "focus", false, old)
     if input_focused(rt.host) == n { focus_event(mut rt, n, "focusin", true, old) }
-    editor && (before != rt.host.dom.selection.range || anchor != ends(rt, true) || tip != ends(rt, false))
+    editor && before != rt.host.dom.selection.moves
 }
 
 /// One element of a window has the focus. Documents around this one show the frame it's in as active,
