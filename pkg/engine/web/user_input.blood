@@ -375,6 +375,10 @@ priv fn stroke(k: Key) -> KeyStroke {
 
 /// `raw`: what the key types comes on its own as `user_char`.
 pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
+    rt.host.events.input.pointer_focus = false
+    let was_keyboard = rt.host.events.input.keyboard_focus
+    rt.host.events.input.keyboard_focus = true
+    defer { rt.host.events.input.keyboard_focus = was_keyboard }
     let s = stroke(k)
     if k.key != "Escape" { activate(mut rt.host) }
     if k.code != "" {
@@ -389,6 +393,10 @@ pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
 
 /// The `char` step on its own.
 pub fn user_char(mut rt: js.Runtime, k: Key) {
+    rt.host.events.input.pointer_focus = false
+    let was_keyboard = rt.host.events.input.keyboard_focus
+    rt.host.events.input.keyboard_focus = true
+    defer { rt.host.events.input.keyboard_focus = was_keyboard }
     let s = stroke(k)
     if s.character == 0 { return }
     let n = key_node(rt.host)
@@ -401,6 +409,10 @@ pub fn user_char(mut rt: js.Runtime, k: Key) {
 }
 
 pub fn user_key_up(mut rt: js.Runtime, k: Key) {
+    rt.host.events.input.pointer_focus = false
+    let was_keyboard = rt.host.events.input.keyboard_focus
+    rt.host.events.input.keyboard_focus = true
+    defer { rt.host.events.input.keyboard_focus = was_keyboard }
     let s = stroke(k)
     rt.host.events.input.keys.retain { x => x != k.code }
     let up = key_node(rt.host)

@@ -113,6 +113,7 @@ priv fn pointer_target(mut rt: js.Runtime, node: base.NodeId, pt: base.Point, mo
 
 /// Whether the pointer events let mouse events come, and those the press do what it does.
 priv fn input_down(mut rt: js.Runtime, node: base.NodeId, count: i32) -> (bool, bool, bool) {
+    rt.host.events.input.pointer_focus = true
     rt.host.events.input.down = true
     html_flag(mut rt.host.doc, node, dom.F_ACTIVE, true)
     let compat = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
