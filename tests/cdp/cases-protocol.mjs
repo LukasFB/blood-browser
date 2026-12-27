@@ -131,6 +131,34 @@ t('buttonless mouse presses do not activate controls', async ({ cdp, eq }) => {
   }
 });
 
+t('stationary button packets retarget without drag selection', async ({ cdp, eq }) => {
+  const { send } = await cdp.page();
+  const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
+  const mouse = (type, buttons, x = 25) => send('Input.dispatchMouseEvent', {
+    type, x, y: 25, buttons, button: type === 'mouseMoved' ? 'none' : 'left',
+    clickCount: type === 'mouseMoved' ? 0 : 1,
+  });
+  await evaluate(`window.log = [];
+    window.row = id => { document.body.innerHTML = '<div id="' + id + '" style="width:100px;height:60px"></div>'; };
+    row('initial');
+    for (const type of ['mousedown', 'mouseup', 'pointermove', 'mousemove'])
+      document.addEventListener(type, e => {
+        if (!type.endsWith('move') || e.buttons === 1) log.push(type + ':' + e.target.id);
+      });`);
+  await mouse('mouseMoved', 0);
+  await evaluate("row('pressed')");
+  await mouse('mousePressed', 1);
+  await evaluate("row('released')");
+  await mouse('mouseReleased', 0);
+  eq(await evaluate('log.join()'), 'mousedown:pressed,mouseup:released');
+
+  await evaluate('log.length = 0');
+  await mouse('mousePressed', 1);
+  await mouse('mouseMoved', 1, 50);
+  await mouse('mouseReleased', 0, 50);
+  eq(await evaluate('log.join()'), 'mousedown:released,pointermove:released,mousemove:released,mouseup:released');
+});
+
 t('buttonless release clears a pending drag without clicking', async ({ cdp, eq }) => {
   const { send } = await cdp.page();
   await send('Runtime.evaluate', { expression: `document.body.innerHTML =
