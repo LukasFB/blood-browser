@@ -500,6 +500,7 @@ priv fn http_peer(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.s
 
 priv fn peer_event(mut f: Front, i: u64, ev: std.sys.PollEvent) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     if ev.writable { flush_peer(mut f, i) }
+    let before = f.peers[i].rx.len()
     if ev.readable || ev.hangup || ev.error {
         for _k in 0..16 {
             let fd = f.peers[i].fd
@@ -515,15 +516,15 @@ priv fn peer_event(mut f: Front, i: u64, ev: std.sys.PollEvent) needs { std.sys.
             if pipe || n < 262_144 { break }
         }
     }
-    read_peer(mut f, i)
+    read_peer(mut f, i, before)
     if f.peers[i].fd >= 0 && f.peers[i].closing && f.peers[i].sent >= f.peers[i].tx.len() { drop_peer(mut f, i) }
 }
 
-priv fn read_peer(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+priv fn read_peer(mut f: Front, i: u64, before: u64) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
     if f.peers[i].fd < 0 || f.peers[i].closing { return }
     if f.peers[i].pending { return }
     if f.cfg.tool_policy.enabled && f.peers[i].pipe { mcp_pipe(mut f,i); return }
-    if f.peers[i].pipe { read_pipe(mut f, i); return }
+    if f.peers[i].pipe { read_pipe(mut f, i, before); return }
     if !f.peers[i].ws { http_peer(mut f, i) }
     while f.peers[i].fd >= 0 && f.peers[i].ws && !f.peers[i].closing {
         match move ws_read(mut f.peers[i].rx, mut f.peers[i].parts) {
@@ -540,16 +541,21 @@ priv fn read_peer(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.s
     }
 }
 
-/// Messages on `--remote-debugging-pipe` end with a zero byte.
-priv fn read_pipe(mut f: Front, i: u64) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
-    while f.peers[i].fd >= 0 {
-        let n = f.peers[i].rx.len()
-        let end = std.bytes.find_byte(f.peers[i].rx.view_range(0, n), 0, n, 0)
-        if end == n { return }
-        let body = std.slice.to_vec(f.peers[i].rx.view_range(0, end))
-        f.peers[i].rx.consume(end + 1)
+/// Only newly read bytes can contain a pipe delimiter. Keep a split message's
+/// prefix and compact the unread suffix just once for a burst of commands.
+priv fn read_pipe(mut f: Front, i: u64, before: u64) needs { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+    let n = f.peers[i].rx.len()
+    let at: u64 = 0
+    let scan = before
+    while scan < n && f.peers[i].fd >= 0 {
+        let end = std.bytes.find_byte(f.peers[i].rx.view_of(), scan, n, 0)
+        if end == n { break }
+        let body = std.slice.to_vec(f.peers[i].rx.view_range(at, end))
+        at = end + 1
+        scan = at
         client_message(mut f, i, move body)
     }
+    if at != 0 && f.peers[i].fd >= 0 { f.peers[i].rx.consume(at) }
 }
 
 /// The first argument of a DevTools page process. Not in `--help`.

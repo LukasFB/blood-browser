@@ -309,6 +309,10 @@ priv service Replies {
 /// Whether the reader thread has the wire, and every answer goes through the writer.
 priv fn relayed(p: web.Page) -> bool { p.host.tools.out is .Some(s) && s.tx.used() }
 
+// A single read can contain many evaluations. Between commands give due page tasks
+// a turn, without waiting for a timer or interrupting a command in progress.
+priv const COMMAND_SLICE_NS: u64 = 2_000_000
+
 /// Give the page one turn, waiting until `by` for something to do. This thread waits for the client's
 /// commands and the network at once, so neither costs a second thread's wake-up.
 priv fn take_turn(mut line: Line, rest: std.sync.Channel<Vec<u8>>, mut page: web.Page, by: u64) needs { Replies } {
@@ -394,6 +398,10 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     let drawn = std.perf.now_ns()
     let ticket: u64 = 0
     let damaged = false
+    // Keep a partially dispatched batch ahead of anything a script reads during a dialog.
+    let frames: Vec<Vec<u8>> = []
+    let next: u64 = 0
+    let page_turn = false
     while !quit && !tabs.is_empty() {
         let look = std.u64.MAX
         let k: u64 = 0
@@ -431,7 +439,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
             })
         }
         if new_windows(mut tabs, mut page) { continue }
-        if page.host.tools.wire.is_empty() {
+        if page_turn || frames.is_empty() && page.host.tools.wire.is_empty() {
             // What came up for a window already looked at can't wait for the next event.
             let idle = page.host.tools.events.is_empty() && (page.host.tops.is_empty() || page.host.io.tap.notes.is_empty())
             page.host.enter(page.top)
@@ -446,12 +454,24 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
                     if changed { continue }
                 } else { look = std.num.min(look, drawn + 16_000_000) }
             }
+            if page_turn {
+                page_turn = false
+                let _ = page.pump_ready(look)
+                // Settle the task's events and promises before resuming the batch.
+                continue
+            }
             take_turn(mut line, rest, mut page, if idle { look } else { std.perf.now_ns() + 1_000_000 })
         }
         // A script that just ran may have opened one, and commands for it wait here.
         if !page.host.tools.wire.is_empty() && new_windows(mut tabs, mut page) { continue }
-        let frames = std.mem.take(mut page.host.tools.wire)
-        for i in 0..frames.len() {
+        if frames.is_empty() {
+            frames = std.mem.take(mut page.host.tools.wire)
+            next = 0
+        }
+        let by = if next + 1 < frames.len() { std.perf.now_ns() + COMMAND_SLICE_NS } else { std.u64.MAX }
+        while next < frames.len() {
+            let i = next
+            next += 1
             if frames[i].is_empty() { quit = true; break }
             if frames[i][0] == FRAME_RETIRE {
                 if frames[i].len() == 13 && i + 1 == frames.len() { ticket = std.bytes.load_u64_le(frames[i], 5) }
@@ -469,7 +489,16 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
             // Clients send a row of settings at once. Answer them in one write.
             if i + 1 < frames.len() && brief_command(frames[i + 1]) && tabs[t].tx.len() < 16384 { continue }
             send_reply(mut tabs[t], page.host.tools)
+            // Don't run callbacks while draining a close / retirement barrier.
+            if next < frames.len() && std.perf.now_ns() >= by {
+                let last = frames.len() - 1
+                if !frames[last].is_empty() && frames[last][0] != FRAME_RETIRE {
+                    page_turn = true
+                    break
+                }
+            }
         }
+        if next == frames.len() { frames.clear() }
     }
     // A close request is a barrier, not a navigation: no more script or
     // callbacks, including unload handlers, after this point.
