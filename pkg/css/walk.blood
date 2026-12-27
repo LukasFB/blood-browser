@@ -687,7 +687,8 @@ priv fn style_tree(e: Engine, mut doc: dom.Document, mut st: Styles, mut plan: P
                     let h = hits[j]
                     if !(h.pseudo is .None) {
                         let ok = true
-                        for cond in rule_at(e,h.r).conditions {
+                        let rule = rule_at(e,h.r)
+                        for cond in rule.conditions {
                             if cond.0 == "container" {
                                 if !container_list(e,st,doc,n,cond.1) { ok = false; break }
                             }
