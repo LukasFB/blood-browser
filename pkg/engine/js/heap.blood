@@ -402,61 +402,56 @@ priv fn mark_shape(mut rt: Runtime, shape: u32) {
     }
 }
 
+/// All shapes (and their prototypes and property keys) were traced by mark_roots
+/// before draining starts. Only the cell's own edges remain here.
+@inline
+priv fn trace_cell(mut rt: Runtime, at: u32, h: u64) {
+    let kind = (h >> 32).to_u8()
+    if !rt.private_slots.is_empty() && kind >= CLASS_OBJECT {
+        if rt.private_slots.lookup(at) is .Some(record) { rt.mark(record) }
+    }
+    match kind {
+        KIND_LIST => mark_words(mut rt, at + 1, at + 1 + h.to_u32())
+        KIND_STRING => {
+            if h & HF_ROPE != 0 {
+                let w = rt.heap[at + 1]
+                rt.mark_cell(w.to_u32())
+                rt.mark_cell((w >> 32).to_u32())
+            }
+        }
+        KIND_SYMBOL => mark_words(mut rt, at + 1, at + 2)
+        KIND_SCOPE => {
+            if h.to_u32() != 0 { rt.mark_cell(h.to_u32()) }
+            mark_words(mut rt, at + 1, at + (h >> 48).to_u32())
+        }
+        KIND_ACCESSOR => mark_words(mut rt, at + 1, at + 3)
+        KIND_BIGINT | KIND_RAW | KIND_FREE => {}
+        _ => {
+            if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL || kind == CLASS_GLOBAL { web.trace_binding(mut rt, at) }
+            // Zero names the permanent empty list with no outgoing edges.
+            let w = rt.heap[at + 1]
+            if w != 0 {
+                rt.mark_cell(w.to_u32())
+                rt.mark_cell((w >> 32).to_u32())
+            }
+            if kind == CLASS_WEAK_REF || kind == CLASS_WEAK_MAP {
+                // Leave slot 0 (target or ephemeron table) for mark_ephemerons.
+                mark_words(mut rt, at + 3, at + (h >> 48).to_u32())
+                rt.weak.push(at)
+            } else {
+                mark_words(mut rt, at + 2, at + (h >> 48).to_u32())
+            }
+        }
+    }
+}
+
 priv fn drain_marks(mut rt: Runtime) {
     while rt.marks.len() > 0 {
         let n = rt.marks.len() - 1
         let at = rt.marks[n]
         rt.marks.truncate(n)
         let h = rt.heap[at]
-        if !rt.private_slots.is_empty() && (h >> 32).to_u8() >= CLASS_OBJECT {
-            if rt.private_slots.lookup(at) is .Some(record) { rt.mark(record) }
-        }
-        match (h >> 32).to_u8() {
-            KIND_LIST => mark_words(mut rt, at + 1, at + 1 + h.to_u32())
-            KIND_STRING => {
-                if h & HF_ROPE != 0 {
-                    let w = rt.heap[at + 1]
-                    rt.mark_cell(w.to_u32())
-                    rt.mark_cell((w >> 32).to_u32())
-                }
-            }
-            KIND_SYMBOL => mark_words(mut rt, at + 1, at + 2)
-            KIND_SCOPE => {
-                if h.to_u32() != 0 { rt.mark_cell(h.to_u32()) }
-                mark_words(mut rt, at + 1, at + (h >> 48).to_u32())
-            }
-            KIND_ACCESSOR => mark_words(mut rt, at + 1, at + 3)
-            KIND_BIGINT => {}
-            KIND_RAW => {}
-            KIND_FREE => {}
-            CLASS_WEAK_REF => {
-                // The target in slot 0 isn't marked; `clear_weak` looks at it later.
-                mark_shape(mut rt, h.to_u32())
-                let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
-                mark_words(mut rt, at + 3, at + (h >> 48).to_u32())
-                rt.weak.push(at)
-            }
-            CLASS_WEAK_MAP => {
-                // Slot 0 is the table, a list of key, value pairs. See `mark_ephemerons`.
-                mark_shape(mut rt, h.to_u32())
-                let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
-                mark_words(mut rt, at + 3, at + (h >> 48).to_u32())
-                rt.weak.push(at)
-            }
-            _ => {
-                let kind = (h >> 32).to_u8()
-                if kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL || kind == CLASS_GLOBAL { web.trace_binding(mut rt, at) }
-                mark_shape(mut rt, h.to_u32())
-                let w = rt.heap[at + 1]
-                rt.mark_cell(w.to_u32())
-                rt.mark_cell((w >> 32).to_u32())
-                mark_words(mut rt, at + 2, at + (h >> 48).to_u32())
-            }
-        }
+        trace_cell(mut rt, at, h)
     }
 }
 
@@ -676,19 +671,22 @@ priv fn mark_older(mut rt: Runtime) {
     let at: u32 = 2
     let end = rt.heap.len().to_u32()
     while at < end {
-        let h = rt.heap[at]
-        if h & HF_MARK == 0 {
+        // Classify once per span. A cell can straddle a boundary, so advance
+        // only by whole cells and classify the next header by its own address.
+        while k < rt.young.len() && rt.young[k].to_u32() <= at { k += 1 }
+        let old = k >= rt.young.len() || (rt.young[k] >> 32).to_u32() > at
+        let stop = if k >= rt.young.len() { end } else if old { (rt.young[k] >> 32).to_u32() } else { rt.young[k].to_u32() }
+        while at < stop {
+            let h = rt.heap[at]
             let kind = (h >> 32).to_u8()
-            if kind != KIND_FREE {
-                while k < rt.young.len() && (rt.young[k] & 0xFFFF_FFFF).to_u32() <= at { k += 1 }
-                let old = k >= rt.young.len() || (rt.young[k] >> 32).to_u32() > at
+            if h & HF_MARK == 0 && kind != KIND_FREE {
                 // The native may know a web object by the number of its state, which goes with its last wrapper.
                 if old || (kind == CLASS_HOST || kind == CLASS_HOST_EXOTIC || kind == CLASS_HOST_ALL) && !web.made_since(rt, at, e.clock) {
                     rt.mark_cell(at)
                 }
             }
+            at += cell_words(h)
         }
-        at += cell_words(h)
     }
     drain_marks(mut rt)
 }
@@ -722,6 +720,9 @@ priv fn collection(mut rt: Runtime, partial: bool) {
     rt.bump = 0
     rt.bump_end = 0
     rt.marks.clear()
+    // Cell zero is always the empty list. Mark without queuing it so
+    // skipping absent list pairs cannot delay its first push.
+    rt.heap[0] |= HF_MARK
     rt.weak.clear()
     for i in 0..rt.shapes.len() { rt.shapes[i].marked = false }
     for i in 0..rt.tables.len() { rt.tables[i].marked = false }
