@@ -17,6 +17,7 @@ priv fn reusable_policy(a:Config,b:Config) -> bool {
 /// could generate a page event may survive. In particular do not carry a
 /// connecting socket, WebSocket, proxy tunnel or partially read HTTP body.
 priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+    invalidate_load(mut io)
     let save = ticket != 0 && reusable_policy(io.config,io.config) && io.groups.len() < 512
     for i in 0..io.conns.len_linear() {
         if !io.conns[i].live { continue }

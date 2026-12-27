@@ -4,6 +4,7 @@ namespace net
 
 @derive(Copy, Eq, Show)
 priv enum Stage {
+    AwaitRoots
     /// Resolving the server's own name, for a SOCKS5 proxy or to check the policy.
     AskTarget
     /// Resolving the name to dial: the server's or the proxy's.
@@ -140,6 +141,10 @@ pub fn Io.conn_open(mut io: Io, group: u32, host: str, port: u16, secure: bool, 
     io.open += 1
     if group != NONE { io.groups[group.to_u64()].conns.push(slot) }
     io.soon(io.conns[slot.to_u64()].deadline_ns)
+    if secure && io.roots_requested {
+        io.conns[slot.to_u64()].stage = .AwaitRoots
+        return slot
+    }
     let first = if io.conns[slot.to_u64()].stage == .AskTarget { net.own(host) } else { io.dial_host(slot) }
     io.conn_ask(slot, first)
     slot
@@ -327,15 +332,43 @@ priv fn Io.conn_drop_dials(mut io: Io, c: u64) needs { std.sys.Net, std.sys.Poll
     }
 }
 
+/// Only direct connections use AwaitRoots. The original slot, socket limit, group and
+/// connect deadline remain in force. A closed or reused slot has no pending work.
+priv fn resume_dials(mut io: Io) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+    for c in 0..io.conns.len_linear() {
+        if !io.conns[c].live || io.conns[c].stage != .AwaitRoots { continue }
+        io.conns[c].stage = .AskHost
+        let host = io.dial_host(c.to_u32())
+        io.conn_ask(c.to_u32(), host)
+    }
+}
+
+// The direct macOS path only needs the system store. Keep custom CA
+// reads and proxied handshakes in their existing order.
+priv fn request_roots(mut io: Io) needs { std.sys.Fs, std.sys.TlsRoots } {
+    if !io.roots.is_empty() { return }
+    if std.os.target() is .MacOs && io.config.ca_files.is_empty() && io.config.proxy.is_none() && !io.config.split_proxy {
+        io.roots_requested = true
+    } else { io.load_roots() }
+}
+
+priv fn system_store() -> tls.TrustStore needs { std.sys.TlsRoots } {
+    tls.TrustStore.system() ?? tls.TrustStore.new()
+}
+
 /// The system's certificates and the caller's, read when the first connection needs them.
 pub fn Io.load_roots(mut io: Io) needs { std.sys.Fs, std.sys.TlsRoots } {
     if !io.roots.is_empty() { return }
     let store = io.read_roots()
+    install_store(mut io, move store)
+}
+
+priv fn install_store(mut io: Io, move store: tls.TrustStore) {
     io.roots.push(tls12.Client.new(move store, tls12.Options { insecure: io.config.insecure }))
 }
 
 pub fn Io.read_roots(io: Io) -> tls.TrustStore needs { std.sys.Fs, std.sys.TlsRoots } {
-    let store = tls.TrustStore.system() ?? tls.TrustStore.new()
+    let store = system_store()
     for path in io.config.ca_files.clone() {
         for der in pem_certificates(std.sys.Fs.read(path) ?? []) { let _ = try store.insert_der(der) }
     }
@@ -458,7 +491,7 @@ priv fn Io.conn_advance(mut io: Io, ci: u32)
     let gen = io.conns[c].gen
     while io.conns[c].live && io.conns[c].gen == gen {
         match io.conns[c].stage {
-            .AskTarget | .AskHost | .Dialing => return
+            .AwaitRoots | .AskTarget | .AskHost | .Dialing => return
             .ProxyTls => {
                 if io.conns[c].outer.is_empty() || io.conns[c].outer[0].step != .Open { return }
                 io.conn_proxy(ci)
@@ -747,7 +780,7 @@ pub fn Io.conn_tick(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.
         } else {
             let what = match io.conns[c].stage {
                 .AskTarget | .AskHost => "looking up"
-                .Dialing => "connecting to"
+                .AwaitRoots | .Dialing => "connecting to"
                 .Tls => "the TLS handshake with"
                 _ => "the proxy's connection to"
             }

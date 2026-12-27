@@ -38,3 +38,47 @@ test "page handoff drains old events, resets the jar and clock, and checks sessi
         assert ok
     }
 }
+
+test "a pending system store preserves connect deadlines and cannot reopen a retired page" {
+    if std.os.target() is .MacOs {
+        provide { std.sys.Host } {
+            let messages: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+            let sender = messages.sink()
+            let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
+            let ok = match move (try io_open(Config { connect_timeout_ms: 10 }, sender, boot)) {
+                .Err(_) => false
+                .Ok((opened, wake)) => {
+                    let io = opened
+                    // Drive the poller with a fixed clock, before the loader returns.
+                    let id = ReqId { raw: 1 }
+                    io.ws_open(false, id, "wss://127.0.0.1:8080/", [], "http://localhost")
+                    let parked = io.open == 1 && io.roots.is_empty() && io.conns[0].stage == .AwaitRoots
+                    io.now += 10_000_000
+                    io.conn_tick(0)
+                    let timeout = match move messages.try_recv() {
+                        .Ok(.Failed { id: got, kind: .Timeout, .. }) => got == id
+                        _ => false
+                    }
+                    let epoch = io.root_epoch
+                    io.ws_open(false, ReqId { raw: 2 }, "wss://127.0.0.1:8080/", [], "http://localhost")
+                    park_page(mut io, 5)
+                    let retired = io.open == 0 && !io.roots_requested
+                    begin_page(mut io, ReqId { raw: 3 }, 5, Config {})
+                    io.ws_open(false, ReqId { raw: 4 }, "wss://127.0.0.1:8080/", [], "http://localhost")
+                    let old = accept_roots(mut io, epoch, tls.TrustStore.new())
+                    let waiting = io.open == 1 && io.roots_requested && io.roots.is_empty()
+                    let current = io.root_epoch
+                    let accepted = accept_roots(mut io, current, tls.TrustStore.new())
+                    let ready = !io.roots_requested && io.roots.len() == 1
+                    wake.release()
+                    io.close()
+                    parked && timeout && retired && !old && waiting && accepted && ready
+                }
+            }
+            sender.release()
+            messages.release()
+            std.sync.Channel.close_drain(move boot, { move b => b.release() })
+            assert ok
+        }
+    }
+}
