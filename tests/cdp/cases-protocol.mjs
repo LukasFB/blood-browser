@@ -227,6 +227,39 @@ t('CDP touch drags have isolated scroll default actions', async ({ cdp, eq }) =>
   eq(await evaluate('JSON.stringify([scrollY > 0, clicks])'), '[true,0]');
 });
 
+t('contextmenu follows pointer capture on right press', async ({ cdp, eq }) => {
+  const { send } = await cdp.page();
+  const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
+  const mouse = (type, x, y, buttons) => send('Input.dispatchMouseEvent', {
+    type, x, y, buttons, button: type === 'mouseMoved' && !buttons ? 'none' : 'right', clickCount: type === 'mouseMoved' ? 0 : 1,
+  });
+  await evaluate(`document.body.innerHTML =
+    '<div id="outer"><div id="inner" style="width:100px;height:60px"></div></div>';
+    window.log = [];
+    const parentBox = document.getElementById('outer');
+    parentBox.addEventListener('pointerdown', e => e.preventDefault(), true);
+    parentBox.addEventListener('pointerdown', e => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }, { capture: true, once: true });
+    for (const type of ['contextmenu', 'pointermove', 'pointerup'])
+      document.addEventListener(type, e => {
+        if (type === 'contextmenu') e.preventDefault();
+        if (type !== 'pointermove' || e.buttons === 2) log.push(type + ':' + e.target.id);
+      });`);
+  await mouse('mouseMoved', 25, 25, 0);
+  await mouse('mousePressed', 25, 25, 2);
+  eq(await evaluate('log.join()'), 'contextmenu:outer');
+  await mouse('mouseMoved', 49, 41, 2);
+  await mouse('mouseReleased', 49, 41, 0);
+  eq(await evaluate('log.join()'), 'contextmenu:outer,pointermove:outer,pointerup:outer');
+
+  await mouse('mouseMoved', 49, 41, 0);
+  await evaluate('log.length = 0');
+  await mouse('mousePressed', 49, 41, 2);
+  await mouse('mouseReleased', 49, 41, 0);
+  eq(await evaluate('log.join()'), 'contextmenu:inner,pointerup:inner');
+});
+
 t('buttonless mouse release leaves explicit touches alone', async ({ cdp, eq }) => {
   const { send } = await cdp.page();
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
