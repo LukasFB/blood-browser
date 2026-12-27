@@ -57,3 +57,27 @@ test "aspect adjustment can suppress ink or keep the primary face's native aspec
     t.adjust_ratio = -2.0
     assert adjusted_size(mut db,t,f,f) == t.size
 }
+
+test "successive new glyphs follow font switches and return to the original face" {
+    let p = page()
+    p.s.texts[0].families = ["no such family","sans-serif"]
+    let emph = p.s.texts[0].clone()
+    emph.weight = 700
+    emph.slant = .Italic
+    emph.families = ["missing face","serif"]
+    p.s.texts.push(move emph)
+    let root = add(mut p,0,style(.Block))
+    let a = add(mut p,root,style(.Block))
+    let bold = style(.Block)
+    bold.text = 1
+    let b = add(mut p,root,move bold)
+    let c = add(mut p,root,style(.Block))
+    let _ = words(mut p,a,"ab")
+    let _ = words(mut p,b,"cd")
+    let _ = words(mut p,c,"ef")
+    let t = solve(p)
+    assert t.runs.len() == 3
+    assert t.runs[0].face != t.runs[1].face && t.runs[0].face == t.runs[2].face
+    assert t.runs[1].synth_bold && t.runs[1].synth_italic
+    assert !t.runs[2].synth_bold && !t.runs[2].synth_italic
+}
