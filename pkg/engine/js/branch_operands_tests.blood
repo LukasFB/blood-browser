@@ -1,0 +1,93 @@
+namespace js
+
+test "literal-left branches preserve inversion, nullish values and operand evaluation" {
+    verify_script("""
+        function classify(x) {
+            let n=0;
+            if(null==x)n+=1; if(null!==x)n+=2;
+            if(!(null===x))n+=4; if(null!=x)n+=8;
+            if('key'===x || 7===x)n+=16;
+            if(void 0===x && !0!==x)n+=32;
+            return n;
+        }
+        [null,undefined,false,0,7,'key',7n,Symbol(),NaN,{}].map(classify).join()
+        """, "1,39,14,14,30,30,14,14,14,14")?
+    verify_script("""
+        let calls=0,o={get key(){calls++;return calls===1?null:7}};
+        function f(){if(null===o.key && 7===o.key)return calls;return -1}
+        f()
+        """, "2")?
+    verify_script("let i=0;try{if(null===(()=>{i++;throw 'x'})())i++}catch(e){i+e}", "1x")?
+    verify_script("try{if(null===x){}let x}catch(e){e.name}", "ReferenceError")?
+    verify_script("let n=0;if(2=={valueOf(){n++;return 2}})n+=10;n", "11")?
+}
+
+test "local operands still snapshot across assignments, getters and eval" {
+    verify_script("function f(x,o){if(x===o.a)return x+o.b;return -1}f(7,{a:7,b:4})", "11")?
+    verify_script("function f(a,k){return a[k.i]+a[0]}f([3,5],{i:1})", "8")?
+    verify_script("function f(x){return x+Math.max(x=4,1)}f(2)", "6")?
+    verify_script("function f(x){return x+eval('x=5;7')}f(3)", "10")?
+    verify_script("function f(x){let o={get a(){x=9;return 3}};return x+o.a}f(2)", "5")?
+    verify_script("function f(a){let b=a;return a[(a=[9],0)]+b[0]}f([4])", "8")?
+    verify_script("function f(x){let a=arguments;return x+({get v(){a[0]=6;return 4}}).v}f(3)", "7")?
+}
+
+test "cooked template operands use the pool and preserve snapshots and effects" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let v = rt.eval_script("""
+        'use strict';
+        function same(x){return x===`sev\\x65n`}
+        same('seven')
+        """, "cooked.js")?
+    assert v == TRUE
+    let f = rt.funcs[1]
+    let pc = f.start + f.prefix.to_u32()
+    assert f.prefix == 1
+    assert rt.code[pc] == ((BIN + 14) | 128)
+    assert rt.code[pc + 2] == 5
+    assert (rt.code[pc + 3] & 0xC000_0000) == RHS_CONST
+    rt.collect()
+    let result = rt.eval_script("""
+        [same(['sev','en'].join('')),same('other'),same(Symbol()),same({toString(){throw 1}})].join(',')
+        """, "again.js")?
+    assert rt.to_utf8(result) == "true,false,false,false"
+    verify_script("""
+        function f(x){
+            let seen = '';
+            function tag(parts){seen+=parts.raw[0];return 'ok'}
+            let old=x===`$${x='new'}`;
+            let a=x===tag`raw`;
+            let b=x===`new`;
+            let c=x==={get k(){seen+='G';return 'ok'}}.k;
+            return [old,a,b,c,x,seen].join(',');
+        }
+        f('old')
+        """, "false,false,true,false,new,rawG")?
+    verify_script("""
+        let seen='';
+        function pick(x){
+            switch(x){
+                case `雪`:return 1;
+                case `$${(seen+='S','two')}`:return 2;
+                case `two`:return 3;
+                case `17`:return 4;
+                default:return 5;
+            }
+        }
+        [pick('雪'),pick('two'),pick(17),pick('17'),seen].join(',')
+        """, "1,2,5,4,SSS")?
+    verify_script("""
+        let log='';
+        let obj={get k(){log+='G';return {valueOf(){log+='V';return 2}}}};
+        function check(o){if(o.k==`2`)return log;throw 1}
+        let a=check(obj);
+        try{if(v===`v`)log+='X';let v}catch(e){log+=e.name}
+        let q='';q+=`a`;q+=`b`;
+        [a,log,q].join(',')
+        """, "GV,GVReferenceError,ab")?
+    verify_script("""
+        function* g(x){return x===`$${yield x}` && x===`a`}
+        let it=g('a');[it.next().value,it.next('a').value].join(',')
+        """, "a,true")?
+}

@@ -324,6 +324,7 @@ test "HTMLDDA is falsy but not nullish and remains callable" {
     rt.set_hidden(o, 0, Value.raw(0))
     rt.define_global("all", o)
     assert rt.eval_script("!all && all==null && all!==undefined && typeof all==='undefined' && all()===null && (all??3)===all", "dda")? == TRUE
+    assert rt.eval_script("if(null==all && null!==all && !(null===all) && !(null!=all))1;else 0", "dda-branch")? == Value.int(1)
 }
 
 test "sloppy block aliases implicit arguments but not a formal parameter" {
