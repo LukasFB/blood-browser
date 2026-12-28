@@ -367,11 +367,16 @@ priv fn revive(mut t:Tree,s:css.Styles) -> Ctx {
     let ls_of = move held.solved.ls_of
     while ls_of.len() < s.pool.len() { ls_of.push(NONE) }
     let shared = move held.shared
+    // refusal checked the pool epoch. Length expressions only append in that
+    // pool, and keep_shared returns this arena to the tree after each solve.
+    let exprs = std.mem.take(mut shared.exprs)
+    if exprs.len() > s.exprs.len() { exprs = s.exprs.clone() }
+    for i in exprs.len()..s.exprs.len() { exprs.push(s.exprs[i].clone()) }
     let c = Ctx {
         resuming:true,loan_of:move loan_of,origins:move origins,sources:move held.sources
         max_boxes:0,scale:shared.scale,t:move tree,w:move held.solved.w,measures:move held.solved.measures,history:move held.solved.history
         ls:std.mem.take(mut shared.ls),ls_of:move ls_of,anon:move held.solved.anon,ts:move held.ts
-        exprs:css.Styles { of_node:[],pool:[],texts:[],pseudos:Map.new(),exprs:s.exprs.clone(),strings:[],version:s.version }
+        exprs:css.Styles { of_node:[],pool:[],texts:[],pseudos:Map.new(),exprs:move exprs,strings:[],version:s.version }
         quirks:shared.quirks,quirky_lines:shared.quirky_lines,ifcs:move held.ifcs,items:move held.items,segs:move held.segs,runs:move held.runs
         cuts:move held.solved.cuts,oof:move oof,sticky:move held.solved.sticky,widened:move held.solved.widened
         flex:[],grids:std.mem.take(mut shared.grids),grid_of:std.mem.replace(mut shared.grid_of,Map.new()),grid_area:move held.solved.grid_area

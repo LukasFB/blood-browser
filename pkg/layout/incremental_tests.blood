@@ -161,3 +161,46 @@ test "cold comparison includes published grid tracks and scroll direction" {
     full.boxes[1].scroll_back ^= 2
     assert !tree.matches_layout(full)
 }
+
+test "resumed nonlinear lengths use new bases and new expressions after text edits" {
+    let d = dom.Document.new()
+    let root = d.create_element("div")
+    d.append(d.root,root)
+    let line = add_label(mut d,root,"div","a")
+    let text = d.at(line).first
+    d.set_attr(root,base.atom.STYLE,"width:200px")
+    d.set_attr(line,base.atom.STYLE,"width:min(50%,90px)")
+    let e = css.Engine.new(css.Media {})
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:320.0,h:200.0 },retain:true }
+    d.log_mutations = true
+    d.changes.clear()
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),o)
+    let start = s.exprs.len()
+    assert start > 0
+    assert t.boxes[t.of_node[line.ix]].w == 90.0
+    assert t.try_restyle(d,s,mut db,Map.new(),o,[])
+    for (width,expected) in [("132px",66.0f32),("200px",90.0f32)] {
+        d.set_attr(root,base.atom.STYLE,"width:$width")
+        d.set_text(text,width)
+        e.restyle(mut d,mut s)
+        d.changes.clear()
+        assert t.try_restyle(d,s,mut db,Map.new(),o,[Touched { node:text,at:text }])
+        assert t.boxes[t.of_node[line.ix]].w == expected
+        assert t.same_result(run(d,s,mut db,Map.new(),o))
+    }
+    let prior = s.exprs.len()
+    d.set_attr(line,base.atom.STYLE,"width:max(25%,72px)")
+    e.restyle(mut d,mut s)
+    assert s.exprs.len() > prior
+    assert t.try_restyle(d,s,mut db,Map.new(),o,[])
+    assert t.boxes[t.of_node[line.ix]].w == 72.0
+    assert t.same_result(run(d,s,mut db,Map.new(),o))
+    d.set_attr(line,base.atom.STYLE,"width:min(25%,72px)")
+    s = e.style_all(mut d)
+    assert !t.try_restyle(d,s,mut db,Map.new(),o,[])
+    t.relayout(d,s,mut db,Map.new(),o)
+    assert t.boxes[t.of_node[line.ix]].w == 50.0
+    assert t.same_result(run(d,s,mut db,Map.new(),o))
+}
