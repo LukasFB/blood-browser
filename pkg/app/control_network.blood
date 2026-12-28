@@ -30,14 +30,15 @@ priv fn response_pause(mut c: Cdp, mut p: web.Page, id: net.ReqId) {
     let fid = c.frames[frame_for_clients(c, home)].id.clone()
     let kind = r.kind.clone()
     let name = r.id.clone()
-    c.fetch.next += 1
-    let job = "interception-job-${c.fetch.next}.0"
-    edit(mut c.net.reqs, id.raw, { mut x => x.paused = job.clone(); x.head = .Some(h.clone()) })
+    let job = begin_pause(mut c, id.raw)
+    edit(mut c.net.reqs, id.raw, { mut x => x.head = .Some(h.clone()) })
     c.emit_in(home, .Fetch, "Fetch.requestPaused", "{\"requestId\":\"$job\",\"request\":$request,\"frameId\":\"$fid\",\"resourceType\":\"$kind\",\"networkId\":\"$name\",\"responseStatusCode\":${h.status},\"responseStatusText\":${q(h.status_text)},\"responseHeaders\":$headers}")
 }
 
 priv fn finish_pause(mut c: Cdp, raw: u64) {
+    if c.net.reqs.get_view(raw) is .Some(r) && !r.paused.is_empty() { let _ = c.fetch.pauses.remove(r.paused) }
     edit(mut c.net.reqs, raw, { mut r => r.paused = ""; r.auth_wait = false; r.stream = "" })
+    if c.net.reads.is_empty() { return }
     let all = std.mem.take(mut c.net.reads)
     for r in move all {
         if r.raw == raw { c.answer(r.session, r.cmd, .Err(cdp_fail("Request is no longer paused"))) }
