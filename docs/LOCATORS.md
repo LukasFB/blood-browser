@@ -5,9 +5,6 @@ installing a selector script in the page. The browser resolves the query
 against the current document each time. It keeps no locator handles between
 requests. The client decides when to wait, retry, assert or act.
 
-Local callers can send the same request over the [selector pipe](SELECTOR_PIPE.md).
-That transport also works without a CDP client on the initial page.
-
 ## Query a page
 
 Use a page CDP session. Check `locatorVersion === 1` in the result of
@@ -218,8 +215,8 @@ as `Blood.locate` to the callback. Omit `operation` to receive elements,
 optionally with `withState`. The two options are mutually exclusive.
 Frame and world selection belongs to `Runtime.callFunctionOn`.
 
-Direct `Blood.locate` and selector pipe requests never invoke custom engines.
-They report `unsupported` for `queryAll` or an `engine` step.
+`Blood.locate` never invokes custom engines. It reports `unsupported`
+for `queryAll` or an `engine` step.
 
 ## Implementation and tests
 
@@ -240,6 +237,37 @@ node tests/cdp/locator-argument.mjs out/blood-browser
 ```
 
 The first script compares element IDs and counts against public Playwright
-locators on the same document. An optional second executable runs the
-reference queries in another browser. The second script checks frame and
-realm isolation, stale contexts and replacement of nodes between calls.
+locators on the same document. It also checks the ordered elements passed
+to `Runtime.callFunctionOn`. An optional second executable runs the reference
+queries in another browser. The second script checks frame and realm
+isolation, stale contexts and replacement of nodes between calls.
+
+## Measure locator reads
+
+Use a release build and the same test dependencies. The arguments after
+the executable are row count and measured rounds per path. An optional
+last argument specifies a second browser for stock Playwright.
+
+```sh
+node tests/cdp/locator-bench.mjs out/blood-browser 500 60 > timings.json
+```
+
+Each case starts with a fresh page. The public Playwright locator and
+`session.send('Blood.locate', request)` share that page and the same
+Playwright connection. The script compares the ordered IDs before timing,
+then interleaves calls, varies their order and checks every result. It
+reports median, nearest-rank p95 and all measured samples in milliseconds,
+along with the platform, versions and SHA-256 hashes of the executables.
+The benchmark covers counts, misses, scoped queries, text and attribute
+reads, open shadow DOM, spatial selection and list reads.
+
+The exact role/name hit and miss also time `Accessibility.queryAXTree`.
+The script checks the returned backend nodes against the reference IDs.
+This path returns complete accessibility nodes and counts them in the
+client. The other count calls return a number. The optional second browser
+uses the public Playwright API and its own copy of the fixture.
+
+The timer includes the client call, protocol round trip and result
+delivery. It excludes setup, locator construction, warmup and validation.
+These are end-to-end times on a stable document. They do not measure
+actionability waits, raw engine CPU time or the duration of a full test.

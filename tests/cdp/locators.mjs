@@ -21,18 +21,28 @@ try {
   if (process.argv[3]) other = await chromium.launch({ executablePath: path.resolve(process.argv[3]) });
   const expected = other ? await other.newPage() : page;
   const failures = [];
-  let previous;
+  let previous, executionContextId;
   let comparisons = 0;
   for (const { label, html, steps } of [...aria, ...texts, ...cases]) {
     if (previous !== html) {
       await page.setContent(html);
       if (other) await expected.setContent(html);
+      const { frameTree } = await cdp.send('Page.getFrameTree');
+      ({ executionContextId } = await cdp.send('Page.createIsolatedWorld', {
+        frameId: frameTree.frame.id, worldName: 'locator-test',
+      }));
       previous = html;
     }
     const ids = await reference(expected, steps).evaluateAll(list => list.map(el => el.getAttribute('id')));
     try {
       assert.deepEqual(await send(steps, 'allAttributes', 'id'), { value: ids });
       assert.deepEqual(await send(steps, 'count'), { value: ids.length });
+      const reply = await cdp.send('Runtime.callFunctionOn', {
+        executionContextId, returnByValue: true, arguments: [{ bloodLocator: { steps } }],
+        functionDeclaration: 'nodes => nodes.map(n => n.getAttribute("id"))',
+      });
+      assert.equal(reply.exceptionDetails, undefined);
+      assert.deepEqual(reply.result.value, ids);
       comparisons++;
     } catch (e) { failures.push(label + '\n' + e.message); }
   }

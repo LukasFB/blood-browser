@@ -1,5 +1,5 @@
-/// Both the page command and local selector requests enter here with the
-/// target already selected. Never resolve a stale context in a new document.
+/// Resolve Blood.locate within the session's page target. A stale context
+/// must never fall back to a different document.
 namespace app
 
 priv fn locator_heap(c: Cdp, mut p: web.Page, v: std.json.Value) -> web.Heap fails { CdpError } {

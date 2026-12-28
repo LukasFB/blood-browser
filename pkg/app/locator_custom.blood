@@ -1,5 +1,5 @@
-/// A custom engine is opt-in per Runtime.callFunctionOn argument. Direct
-/// reads and the selector pipe have no dispatcher and never run page code.
+/// A custom engine is opt-in per Runtime.callFunctionOn argument.
+/// Blood.locate has no dispatcher and never invokes a custom engine.
 namespace app
 
 priv fn locator_dispatch(mut rt: js.Runtime, dispatcher: str, step: LocatorStep, root: base.NodeId) -> Vec<base.NodeId> fails { js.Throw } {

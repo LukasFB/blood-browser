@@ -25,15 +25,17 @@ priv fn locator_visible(mut rt: js.Runtime, n: base.NodeId) -> bool {
 priv fn locator_control(h: web.Host, n: base.NodeId) -> base.NodeId {
     let d: view dom.Document = h.doc
     if d.atoms.text(d.at(n).name) is "input" | "select" | "textarea" || web.editable_region(d, n).is_some() { return n }
+    let follow = !(d.atoms.text(d.at(n).name) is "a" | "option" | "optgroup") && attr_text(d, n, "role") != "link"
+    let label = base.NO_NODE
     let at = n
     while at.is_some() && d.at(at).kind is .Element {
         if d.is_element(at, base.atom.BUTTON) || attr_text(d, at, "role") is "button" | "radio" | "checkbox" { return at }
-        if d.is_element(at, base.atom.LABEL) {
-            let control = web.HTMLLabelElement_control(d, at)
-            if control.is_some() { return control }
-            break
-        }
+        if follow && label.is_none() && d.is_element(at, base.atom.LABEL) { label = at }
         at = d.at(at).parent
+    }
+    if label.is_some() {
+        let control = web.HTMLLabelElement_control(d, label)
+        if control.is_some() { return control }
     }
     n
 }
@@ -46,7 +48,7 @@ priv fn locator_checked(rt: js.Runtime, labels: AxLabels, control: base.NodeId) 
         return .Some(web.HTMLInputElement_checked(d, control))
     }
     if !locator_valid_filter(locator_role(rt.host, labels, control), "checked") { return .None }
-    .Some(locator_state(rt, control, "checked") == "true")
+    .Some(std.text.eq_ignore_ascii_case(attr_text(d, control, "aria-checked"), "true"))
 }
 
 priv fn locator_form_read(rt: js.Runtime, labels: AxLabels, n: base.NodeId, op: str) -> str fails { LocatorError } {
