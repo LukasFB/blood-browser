@@ -79,10 +79,11 @@ priv fn let_go(mut h: Handle) {
 }
 
 /// Send a held request, changed or not. False when it isn't held any more.
-pub fn Handle.release(mut h: Handle, id: ReqId, change: Option<Request>) -> bool {
+pub fn Handle.release(mut h: Handle, id: ReqId, move change: Option<Request>) -> bool {
     let i = h.tap.held.find_index({ r => r.0 == id }) ?? return false
     let r = h.tap.held.remove(i) catch { NotFound {} => return false }
-    shaped_send(mut h, id, if change is .Some(c) { c.clone() } else { r.1.clone() })
+    let (_, original) = move r
+    shaped_send(mut h, id, if move change is .Some(c) { move c } else { move original })
     true
 }
 
