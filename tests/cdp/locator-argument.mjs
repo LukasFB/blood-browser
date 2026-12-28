@@ -112,6 +112,22 @@ try {
   assert.deepEqual((await controls()).result.value, [
     ['name', 'menu', [1, 3]], ['user', 'upload', []], ['file', 'upload', []],
   ]);
+  await page.setContent(`<label><select><optgroup id="group" disabled label="Group">
+    <option id="off" disabled>Off</option></optgroup></select></label>
+    <label><input disabled><a id="link" href="#">Link</a><span role="link" id="custom">Other</span></label>`);
+  const targets = ['group', 'off', 'link', 'custom'];
+  const checks = await call(main, [{ kind: 'css', value: '[id]' }], `function({ controls, states }) {
+    return controls.map((control, i) => [control.id, states[i].enabled]);
+  }`, { withState: true });
+  const expected = [];
+  for (const id of targets) {
+    const enabled = await page.locator('#' + id).isEnabled();
+    expected.push([id, enabled]);
+    assert.deepEqual(await cdp.send('Blood.locate', {
+      steps: [{ kind: 'css', value: '#' + id }], operation: 'isEnabled',
+    }), { value: enabled });
+  }
+  assert.deepEqual(checks.result.value, expected);
   await checkCustom(page, cdp, main, call);
   await page.goto('data:text/html,<button>New page</button>');
   await assert.rejects(select({ executionContextId: main }), /context/);

@@ -120,17 +120,24 @@ probe('normalized role whitespace', words, 'button', named('Buy red'));
 
 const states = `
 <input id="mixed" type="checkbox" checked><input id="checked" type="checkbox"><input id="off" type="checkbox" checked>
+<input id="override" role="checkbox" aria-checked="true">
 <div id="ariaMixed" role="checkbox" aria-checked="mixed">Maybe</div><div id="unset" role="checkbox">No</div>
 <div id="sw" role="switch" aria-checked="TRUE">On</div>
 <button id="pressed" aria-pressed="true" aria-expanded="TRUE">Yes</button>
 <button id="partial" aria-pressed="mixed" aria-expanded="false">Maybe</button><button id="plain">Plain</button>
 <div role="tab" id="tab" aria-selected="true">Tab</div><div role="tab" id="other">Other</div>
 <h2 id="native" aria-level="4">Native</h2><div id="aria" role="heading" aria-level="4">ARIA</div>
-<fieldset disabled><legend><button id="legend">Available</button></legend><button id="control">Off</button></fieldset>
+<fieldset id="fieldset" disabled><legend><button id="legend">Available</button></legend><button id="control">Off</button></fieldset>
+<select id="choices" multiple>
+  <option id="selectedDisabled" selected disabled>One</option>
+  <optgroup id="disabledGroup" disabled label="Other"><option id="selectedInGroup" selected>Two</option><option id="offInGroup">Three</option></optgroup>
+  <option id="available">Four</option>
+</select>
 <div aria-disabled="true"><button id="inherited">Off</button><button id="enabled" aria-disabled="false">On</button></div>
 <div id="notNative" role="button" disabled>On</div>
 <script>
 document.getElementById('mixed').indeterminate = true;
+document.getElementById('override').indeterminate = true;
 document.getElementById('checked').checked = true;
 document.getElementById('off').checked = false;
 </script>`;
@@ -142,6 +149,18 @@ probe('pressed state and expanded state combine', states, 'button', { pressed: t
 probe('mixed is distinct from not pressed', states, 'button', { pressed: false });
 probe('expanded false requires an attribute', states, 'button', { expanded: false });
 probe('aria selected state', states, 'tab', { selected: true });
+probe('selection survives disabled options and groups', states, 'option', { selected: true, disabled: true });
+probe('unselected option in a disabled group', states, 'option', { selected: false, disabled: true });
+probe('enabled options outside the disabled group', states, 'option', { disabled: false });
+probe('group states distinguish fieldsets from optgroups', states, 'group', { disabled: true });
+probe('a labelled option group has a name', states, 'group', { ...named('Other'), includeHidden: true });
+const options = `
+<select><optgroup id="collapsed" label="Items"><option id="inside">A</option></optgroup></select>
+<select size="2"><optgroup id="shown" label="Items"><option id="outside">B</option></optgroup></select>
+<option id="standalone" style="visibility:hidden">Hidden</option>`;
+probe('a collapsed select does not expose an option group box', options, 'group', named('Items'));
+probe('hidden groups still have a label', options, 'group', { ...named('Items'), includeHidden: true });
+probe('only options inside selects skip the visibility check', options, 'option');
 probe('native level wins over ARIA', states, 'heading', { level: 2 });
 probe('ARIA level on a custom heading', states, 'heading', { level: 4 });
 probe('fieldset exception, inheritance and overrides', states, 'button', { disabled: true });
@@ -158,6 +177,25 @@ probe('column headers by default', table, 'columnheader');
 probe('layout tables still have cells', table, 'cell');
 probe('grid cells inherit table role', table, 'gridcell');
 probe('tbody and thead are rowgroups', table, 'rowgroup');
+
+const headers = `
+<table><tr><th id="empty">Empty</th><td> </td></tr>
+<tr><th id="child">Child</th><td><span></span></td></tr>
+<tr><th id="single">Single</th></tr></table>
+<table><tr><th id="alone">Alone</th></tr></table>
+<table><tr><th id="explicit" scope="row">Explicit</th></tr></table>`;
+probe('row headers need a nonempty data cell or an explicit scope', headers, 'rowheader');
+probe('a solitary header in a one-row table has no implied role', headers, 'columnheader');
+
+const nativeLabels = `
+<span id="source">Alternative</span><label for="control" aria-labelledby="source">Visible</label>
+<input id="control"><fieldset id="group"><legend aria-labelledby="source">Visible</legend></fieldset>
+<table id="named"><caption aria-labelledby="source">Visible</caption></table>
+<button id="direct" aria-labelledby="caption">Text</button><span id="caption" aria-labelledby="source">Direct</span>`;
+probe('an associated label can reference another element', nativeLabels, 'textbox', named('Alternative'));
+probe('a legend can reference another element', nativeLabels, 'group', named('Alternative'));
+probe('a caption can reference another element', nativeLabels, 'table', named('Alternative'));
+probe('direct ARIA references do not chain', nativeLabels, 'button', named('Direct'));
 
 const shadow = `
 <div id="host" role="button"><span slot="word">Joe</span><button id="unassigned">Light</button></div>
@@ -268,6 +306,13 @@ export async function checkAriaReads(page, send) {
         const reply = await send([{ kind: 'css', value: '#' + id }], operation);
         assert.equal(reply.value, expected, operation + ' on #' + id);
     };
+    await page.setContent(states);
+    for (const id of ['mixed', 'override']) {
+        await read(id, 'isChecked', await page.locator('#' + id).isChecked());
+        await read(id, 'checkedState', 'mixed');
+    }
+    await read('selectedInGroup', 'isEnabled', false);
+    await read('fieldset', 'isEnabled', true);
     await page.setContent(deep);
     await read('outer', 'accessibleName', 'Deep');
     await read('generated', 'accessibleName', 'A pre inside post Z');

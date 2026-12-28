@@ -474,7 +474,6 @@ priv fn call_function(mut c: Cdp, mut p: web.Page, session: u32, id: i64, v: std
             } else if j_has(a, "unserializableValue") { args.push(.Odd(j_str(a, "unserializableValue"))) }
             else if a.get_view("value") is .Some(x) { args.push(.Plain(x.to_owned())) }
             else if a.get_view("bloodLocator") is .Some(query) { args.push(.Locator(query.to_owned())) }
-            else if j_bool(a, "bloodNoShadowRoots", false) { args.push(.NoShadowRoots) }
             else { args.push(.Missing) }
         }
     }

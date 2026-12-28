@@ -1,152 +1,161 @@
-// node tests/cdp/locator-bench.mjs BIN [rows=500] [rounds=60] [REFERENCE_BIN]
-// Compare stock Playwright, JS callbacks with native elements, and direct
-// reads. Setup, navigation, locator construction and action waits are excluded.
+// node tests/cdp/locator-bench.mjs BIN [rows] [rounds] [reference executable]
+// Compare stock Playwright and native CDP reads on the same live document.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { reference } from './locator-cases.mjs';
 
-const executablePath = path.resolve(process.argv[2]);
-const rows = Number(process.argv[3] || 500);
-const rounds = Number(process.argv[4] || 60);
-assert.ok(Number.isInteger(rows) && rows > 0 && Number.isInteger(rounds) && rounds >= 5);
-const warmup = Math.max(5, Math.ceil(rounds / 10));
-const html = '<!doctype html><main>' + Array.from({ length: rows }, (_, i) =>
-  `<article><label for="i${i}">Item ${i}</label><input id="i${i}"><button data-testid="b${i}">Buy ${i}</button></article>`).join('') + '</main>';
+const rows = Number(process.argv[3] ?? 500);
+const rounds = Number(process.argv[4] ?? 60);
+assert.ok(process.argv[2] && Number.isSafeInteger(rows) && rows > 1 && Number.isSafeInteger(rounds) && rounds >= 6,
+  'Usage: node tests/cdp/locator-bench.mjs BIN [rows >= 2] [rounds >= 6] [reference executable]');
+const warmup = Math.max(6, Math.ceil(rounds / 10));
+const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const last = rows - 1;
-const role = { kind: 'role', role: 'button', name: 'Buy ' + last, exact: true };
-const cases = {
-  id: [{ kind: 'css', value: '#i' + last }],
-  testId: [{ kind: 'attr', attribute: 'data-testid', value: 'b' + last, exact: true }],
-  role: [role],
-  roleRegex: [{ ...role, name: { regex: '^buy ' + last + '$', flags: 'i' } }],
-  text: [{ kind: 'text', value: 'Buy ' + last, exact: true }],
-  label: [{ kind: 'label', value: 'Item ' + last, exact: true }],
-  has: [{ kind: 'css', value: 'article' }, { kind: 'filter', has: [role] }],
-  roleText: [role],
-};
-
-const launch = () => {
-  const b = spawn(executablePath, ['--remote-debugging-pipe', '--selector-pipe'], {
-    stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'],
-  });
-  const reply = new Map(), exit = once(b, 'exit');
-  let text = '', serial = 0;
-  b.stdio[4].setEncoding('utf8').on('data', chunk => {
-    text += chunk;
-    let end;
-    while ((end = text.indexOf('\0')) >= 0) {
-      const row = text.slice(0, end);
-      text = text.slice(end + 1);
-      const short = row[0] === '\x1e';
-      const split = short ? row.indexOf(' ', 3) : -1;
-      const obj = JSON.parse(row.slice(split + 1));
-      const id = short ? Number(row.slice(3, split)) : obj.id;
-      if (!id) continue;
-      const pending = reply.get(id);
-      reply.delete(id);
-      if (obj.error) pending.reject(new Error(obj.error.message));
-      else pending.resolve(short ? obj : obj.result);
-    }
-  });
-  b.stdio[4].once('end', () => {
-    for (const p of reply.values()) p.reject(new Error('Browser exited'));
-  });
-  const send = (method, params, sessionId) => {
-    const id = ++serial;
-    const pending = Promise.withResolvers();
-    reply.set(id, pending);
-    b.stdio[3].write((method ? JSON.stringify({ id, method, params, sessionId })
-      : '\x1e1 ' + id + ' ' + sessionId + ' ' + JSON.stringify(params)) + '\0');
-    return pending.promise;
-  };
-  return { send, async close() { b.stdio[3].end(); await exit; } };
-};
-
-function summary(samples) {
-  samples.sort((a, b) => a - b);
-  const at = p => Number(samples[Math.ceil(samples.length * p) - 1].toFixed(3));
-  return { p50: at(0.5), p95: at(0.95) };
+const buttons = Array.from({ length: rows }, (_, i) => 'Buy ' + i);
+const markup = buttons.map((text, i) =>
+  `<article id="r${i}"><label for="i${i}">Item ${i}</label>` +
+  `<input id="i${i}" placeholder="Find ${i}" value="${i}">` +
+  `<button id="b${i}" data-testid="buy-${i}" aria-pressed="${i === last}" title="Order ${i}">${text}</button>` +
+  `<img id="p${i}" alt="Photo ${i}"></article>`).join('');
+const html = '<!doctype html><style>article{height:40px}label{display:inline-block;width:100px}' +
+  'input,button{width:128px}</style><main>' + markup + '</main>';
+const css = value => ({ kind: 'css', value });
+const attr = (attribute, value) => ({ kind: 'attr', attribute, value, exact: true });
+const role = { kind: 'role', role: 'button' };
+const named = { ...role, name: buttons[last], exact: true };
+const label = { kind: 'label', value: 'Item ' + last, exact: true };
+const cases = [];
+function probe(name, steps, expected = 1, operation = 'count', arg) {
+  cases.push({ name, steps, expected, operation, arg });
 }
 
-const client = launch();
-let browser, other;
-try {
-  const { send } = client;
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const cdp = (method, params) => send(method, params, sessionId);
-  const setup = await cdp('Runtime.evaluate', {
-    expression: 'document.open();document.write(' + JSON.stringify(html) + ');document.close();',
-  });
-  assert.equal(setup.exceptionDetails, undefined);
-  const { frameTree } = await cdp('Page.getFrameTree');
-  const { executionContextId } = await cdp('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'bench' });
-  browser = await chromium.launch({ executablePath });
-  if (process.argv[5]) other = await chromium.launch({ executablePath: path.resolve(process.argv[5]) });
-  const width = 32;
-  const report = { rows, rounds, warmup, unit: 'ms', browser: browser.version(), reference: other?.version(),
-    results: {}, batches: { width, rounds: 20, unit: 'ms per batch', results: {} } };
-  for (const [name, steps] of Object.entries(cases)) {
-    // Keep an earlier Playwright workload's retained JS objects out of
-    // the next case's page budget. Navigation stays outside the timer.
-    const page = await browser.newPage();
-    const baseline = await other?.newPage();
-    await page.setContent(html);
-    await baseline?.setContent(html);
-    const operation = name === 'roleText' ? 'textContent' : 'count';
-    const expected = operation === 'count' ? 1 : 'Buy ' + last;
-    const query = { executionContextId, steps, operation };
-    const pw = reference(page, steps);
-    const callback = {
-      functionDeclaration: operation === 'count' ? 'nodes => nodes.length' : 'nodes => nodes[0].textContent',
-      executionContextId, arguments: [{ bloodLocator: { steps } }], returnByValue: true,
-    };
-    const paths = {
-      playwright: () => pw[operation](),
-      argument: async () => (await cdp('Runtime.callFunctionOn', callback)).result.value,
-      cdp: async () => (await cdp('Blood.locate', query)).value,
-      pipe: async () => (await send(null, query, sessionId)).value,
-    };
-    if (baseline) {
-      const ref = reference(baseline, steps);
-      paths.reference = () => ref[operation]();
-    }
-    const names = Object.keys(paths);
-    const times = Object.fromEntries(names.map(k => [k, []]));
-    for (let i = 0; i < warmup + rounds; i++) {
-      for (let j = 0; j < names.length; j++) {
-        const k = names[(i + j) % names.length];
-        const start = performance.now();
-        let value;
-        try { value = await paths[k](); }
-        catch (error) { throw new Error(k + ' ' + name + ' round ' + i, { cause: error }); }
-        const elapsed = performance.now() - start;
-        assert.equal(value, expected, k + ' ' + name);
-        if (i >= warmup) times[k].push(elapsed);
-      }
-    }
-    report.results[name] = Object.fromEntries(names.map(k => [k, summary(times[k])]));
-    // Measure throughput separately. Compare the same set of requests on
-    // the same document, alternating which transport goes first.
-    if (name === 'id' || name === 'role') {
-      const batches = { cdp: [], pipe: [] };
-      for (let i = 0; i < report.batches.rounds + 2; i++) {
-        for (const k of i % 2 ? ['cdp', 'pipe'] : ['pipe', 'cdp']) {
-          const start = performance.now();
-          const values = await Promise.all(Array.from({ length: width }, paths[k]));
-          const elapsed = performance.now() - start;
-          for (const value of values) assert.equal(value, expected, k + ' ' + name);
-          if (i >= 2) batches[k].push(elapsed);
-        }
-      }
-      report.batches.results[name] = { cdp: summary(batches.cdp), pipe: summary(batches.pipe) };
-    }
-    await Promise.all([page.close(), baseline?.close()]);
+probe('css-id', [css('#b' + last)]);
+probe('css-chain', [css('main > article:last-child > button[aria-pressed="true"]')]);
+probe('css-text', [css('button:text-is("' + buttons[last] + '")')]);
+probe('right-of', [css('button:right-of(#i' + last + ')'), { kind: 'nth', index: 0 }],
+  'b' + last, 'getAttribute', 'id');
+probe('xpath', [{ kind: 'xpath', value: '//article[@id="r' + last + '"]/button' }]);
+probe('test-id', [attr('data-testid', 'buy-' + last)]);
+probe('title', [attr('title', 'Order ' + last)]);
+probe('placeholder', [attr('placeholder', 'Find ' + last)]);
+probe('alt', [attr('alt', 'Photo ' + last)]);
+probe('text', [{ kind: 'text', value: buttons[last], exact: true }]);
+probe('label', [label]);
+probe('role-all', [role], rows);
+probe('role-name', [named]);
+probe('role-regex', [{ ...role, name: { regex: '^buy ' + last + '$', flags: 'i' } }]);
+probe('role-pressed', [{ ...role, pressed: true }]);
+probe('role-miss', [{ ...named, name: 'Unavailable' }], 0);
+probe('scope', [css('#r' + last), named]);
+probe('nth', [role, { kind: 'nth', index: -1 }]);
+probe('has', [css('article'), { kind: 'filter', has: [named] }]);
+probe('has-text', [css('article'), { kind: 'filter', hasText: buttons[last] }]);
+probe('visible', [css('button'), { kind: 'filter', visible: true }], rows);
+probe('union', [css('#b0'), { kind: 'or', steps: [named] }], 2);
+probe('shadow', [named]);
+probe('role-text', [named], buttons[last], 'textContent');
+probe('role-attribute', [named], 'b' + last, 'getAttribute', 'id');
+probe('label-value', [label], String(last), 'inputValue');
+probe('all-texts', [css('button')], buttons, 'allTextContents');
+
+function stats(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = (sorted[mid] + sorted[sorted.length - 1 - mid]) / 2;
+  return { median, p95: sorted[Math.ceil(sorted.length * .95) - 1], samples };
+}
+
+async function setup(browser, name, steps) {
+  const page = await browser.newPage();
+  await page.setContent(html);
+  if (name === 'shadow') {
+    await page.evaluate(() => {
+      const main = document.querySelector('main');
+      const host = document.createElement('section');
+      main.replaceWith(host);
+      host.attachShadow({ mode: 'open' }).append(main);
+    });
   }
+  return { page, locator: reference(page, steps) };
+}
+
+async function measure(browser, other, { name, steps, expected, operation, arg }) {
+  // Start each case with fresh page memory. The two main paths share that
+  // page, browser process and Playwright connection throughout a case.
+  const { page, locator } = await setup(browser, name, steps);
+  const extra = other && await setup(other, name, steps);
+  const session = await page.context().newCDPSession(page);
+  const ids = query => query.evaluateAll(nodes => nodes.map(n => n.id));
+  const baseline = await ids(locator);
+  const matches = await session.send('Blood.locate', { steps, operation: 'allAttributes', arg: 'id' });
+  assert.deepEqual(matches, { value: baseline }, name + ' ordered IDs');
+  if (extra) assert.deepEqual(await ids(extra.locator), baseline, name + ' reference IDs');
+
+  const request = { steps, operation, arg };
+  const paths = {
+    playwright: () => locator[operation](arg),
+    native: () => session.send('Blood.locate', request),
+  };
+  if (extra) paths.reference = () => extra.locator[operation](arg);
+  if (name === 'role-name' || name === 'role-miss') {
+    // queryAXTree supports exact role/name and returns complete AX nodes.
+    // Check their DOM identities before timing the call and client-side count.
+    const { root } = await session.send('DOM.getDocument', { depth: 0 });
+    const query = { nodeId: root.nodeId, role: steps[0].role, accessibleName: steps[0].name };
+    const ax = () => session.send('Accessibility.queryAXTree', query);
+    const axIds = [];
+    for (const { backendDOMNodeId } of (await ax()).nodes) {
+      const { node } = await session.send('DOM.describeNode', { backendNodeId: backendDOMNodeId });
+      const index = node.attributes.findIndex((value, i) => i % 2 === 0 && value === 'id');
+      assert.notEqual(index, -1, name + ' missing AX element ID');
+      axIds.push(node.attributes[index + 1]);
+    }
+    assert.deepEqual(axIds, baseline, name + ' AX IDs');
+    paths.accessibility = async () => (await ax()).nodes.length;
+  }
+  const keys = Object.keys(paths);
+  const samples = Object.fromEntries(keys.map(k => [k, []]));
+  for (let i = 0; i < warmup + rounds; i++) {
+    // Rotate the starting path and vary which path precedes each sample.
+    const offset = i % keys.length;
+    const order = keys.slice(offset).concat(keys.slice(0, offset));
+    if (keys.length === 3 && i % 6 >= 3) order.reverse();
+    if (keys.length === 4) [order[2], order[3]] = [order[3], order[2]];
+    for (const key of order) {
+      const start = performance.now();
+      const value = await paths[key]();
+      const elapsed = performance.now() - start;
+      assert.deepEqual(value, key === 'native' ? { value: expected } : expected, name + ' ' + key);
+      if (i >= warmup) samples[key].push(elapsed);
+    }
+  }
+  await Promise.all([page.close(), extra?.page.close()]);
+  return { operation, steps, arg, matches: baseline.length,
+    ...Object.fromEntries(keys.map(k => [k, stats(samples[k])])) };
+}
+
+const browser = await chromium.launch({ executablePath: path.resolve(process.argv[2]) });
+let other;
+try {
+  if (process.argv[5]) other = await chromium.launch({ executablePath: path.resolve(process.argv[5]) });
+  const root = await browser.newBrowserCDPSession();
+  const version = await root.send('Browser.getVersion');
+  assert.equal(version.locatorVersion, 1);
+  const report = {
+    unit: 'ms', rows, warmup, rounds, browser: version.revision, reference: other?.version(),
+    playwright: createRequire(import.meta.url)('playwright-core/package.json').version,
+    host: [os.cpus()[0].model, process.platform, process.arch, os.release()], node: process.version,
+    results: {},
+  };
+  for (const entry of cases) report.results[entry.name] = await measure(browser, other, entry);
+  report.browserSha256 = digest(process.argv[2]);
+  if (other) report.referenceSha256 = digest(process.argv[5]);
   console.log(JSON.stringify(report, null, 2));
 } finally {
-  await Promise.all([browser?.close(), other?.close(), client.close()]);
+  await Promise.all([browser.close(), other?.close()]);
 }

@@ -8,7 +8,6 @@ priv fn attached(f: Front, t: u32, kind: SessKind) -> bool {
 
 /// Send an event to session `s`.
 priv fn tell(mut f: Front, s: u32, method: str, params: str) needs { std.sys.Poll, Sys } {
-    if s != 0 && s == f.selectors.initial { return }
     let text = cdp_event(f.sessions[s].sid, method, params)
     let peer = f.sessions[s].peer
     say(mut f, peer, text)
@@ -64,7 +63,7 @@ priv fn new_session(mut f: Front, sid: str, kind: SessKind, peer: u64, target: u
         s = f.free_sessions.remove(0) ?? s
         f.sessions[s] = move made
     } else { f.sessions.push(move made) }
-    if sid != "" && sid != "." { f.by_sid.insert(base.own(sid), s) }
+    if sid != "" { f.by_sid.insert(base.own(sid), s) }
     if kind is .Page { to_page(mut f, target.to_u64(), FRAME_CTL, s, "{\"op\":\"attach\",\"win\":${f.targets[target].win},\"sid\":\"$sid\",\"whole\":${peer == std.u64.MAX}}") }
     s
 }
@@ -86,7 +85,6 @@ priv fn attach(mut f: Front, parent: u32, t: u32, kind: SessKind, wait: bool) ->
 /// End a session and those that hang from it. `say_so` tells its parent.
 priv fn end_session(mut f: Front, s: u32, say_so: bool) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     if !f.sessions[s].live { return }
-    if f.cfg.selector_pipe { selector_detach(mut f, s, "Page session closed") }
     f.sessions[s].live = false
     for c in 1..f.sessions.len() {
         if f.sessions[c].live && f.sessions[c].parent == s { end_session(mut f, c.to_u32(), say_so) }

@@ -127,14 +127,25 @@ priv fn locator_input_role(d: dom.Document, n: base.NodeId) -> str {
     }
 }
 
+priv fn locator_ancestor(d: dom.Document, n: base.NodeId, tag: base.Atom) -> base.NodeId {
+    let at = d.at(n).parent
+    while at.is_some() && !d.is_element(at, tag) { at = d.at(at).parent }
+    at
+}
+
 priv fn locator_table_header(d: dom.Document, n: base.NodeId) -> str {
-    let scope = lower_ascii(attr_text(d, n, "scope"))
+    let scope = attr_text(d, n, "scope")
     if scope is "row" | "rowgroup" { return "rowheader" }
     if scope is "col" | "colgroup" { return "columnheader" }
-    for before in [true, false] {
-        let at = if before { d.at(n).prev } else { d.at(n).next }
-        while at.is_some() && !(d.at(at).kind is .Element) { at = if before { d.at(at).prev } else { d.at(at).next } }
-        if at.is_some() && d.is_element(at, base.atom.TD) { return "rowheader" }
+    let prev = web.NonDocumentTypeChildNode_previous_element_sibling(d, n)
+    let next = web.NonDocumentTypeChildNode_next_element_sibling(d, n)
+    let row = d.at(n).parent
+    if prev.is_none() && next.is_none() && row.is_some() && d.is_element(row, base.atom.TR) {
+        let table = locator_ancestor(d, row, base.atom.TABLE)
+        if table.is_some() && web.table_rows(d, table, 2).len() <= 1 { return "" }
+    }
+    for cell in [prev, next] {
+        if cell.is_some() && d.is_element(cell, base.atom.TD) && (ax_has_element(d, cell) || d.text_content(cell).trim() != "") { return "rowheader" }
     }
     "columnheader"
 }
@@ -158,8 +169,7 @@ priv fn locator_role(h: web.Host, labels: AxLabels, n: base.NodeId) -> str {
         "form" | "section" => if !d.has_attr(n, base.atom.ARIA_LABEL) && !d.has_attr(n, base.atom.ARIA_LABELLEDBY) { "" } else if tag == "form" { "form" } else { "region" }
         "li" => "listitem", "table" => "table", "thead" | "tbody" | "tfoot" => "rowgroup", "tr" => "row"
         "td" => {
-            let at = d.at(n).parent
-            while at.is_some() && !d.is_element(at, base.atom.TABLE) { at = d.at(at).parent }
+            let at = locator_ancestor(d, n, base.atom.TABLE)
             if at.is_some() && locator_given(h, at) is "grid" | "treegrid" { "gridcell" } else { "cell" }
         }
         "th" => locator_table_header(d, n)
@@ -175,7 +185,14 @@ priv fn locator_role(h: web.Host, labels: AxLabels, n: base.NodeId) -> str {
 /// ordinary children. Owned nodes and slots can have different ancestors.
 priv fn locator_box_hidden(h: web.Host, n: base.NodeId, parent: base.NodeId) -> bool {
     let d: view dom.Document = h.doc
-    let box = !d.is_element(n, base.atom.OPTION) && !d.is_element(n, base.atom.SLOT)
+    // Options stay accessible in a collapsed select. Group rows are drawn
+    // inside a list box even when they have no layout box of their own.
+    if d.is_element(n, base.atom.OPTGROUP) && !ax_boxed(h, n) {
+        let list = locator_ancestor(d, n, base.atom.SELECT)
+        if list.is_none() || !ax_boxed(h, list) || ax_native(h, AxLabels {}, list) != "listbox" { return true }
+    }
+    let option = d.is_element(n, base.atom.OPTION) && locator_ancestor(d, n, base.atom.SELECT).is_some()
+    let box = !option && !d.is_element(n, base.atom.SLOT)
     let at = n
     let child = base.NO_NODE
     while at.is_some() && d.at(at).kind is .Element {
@@ -252,9 +269,9 @@ priv fn locator_valid_filter(role: str, key: str) -> bool {
 priv fn locator_disabled(h: web.Host, n: base.NodeId) -> bool {
     let d: view dom.Document = h.doc
     let tag: view str = d.atoms.text(d.at(n).name)
-    if tag is "button" | "input" | "select" | "textarea" | "fieldset" | "option" | "optgroup" && web.control_disabled(d, n) { return true }
-    let up = d.at(n).parent
-    if tag == "option" && up.is_some() && d.is_element(up, base.atom.OPTGROUP) && d.has_attr(up, base.atom.DISABLED) { return true }
+    // A disabled fieldset affects its controls. The fieldset itself is a group.
+    if tag is "button" | "input" | "select" | "textarea" | "option" | "optgroup" && web.control_disabled(d, n) { return true }
+    if tag == "option" && web.option_disabled(d, n) { return true }
     if d.atoms.find("aria-disabled").is_none() { return false }
     let role = locator_role(h, AxLabels {}, n)
     if !(role is "application" | "button" | "checkbox" | "columnheader" | "combobox" | "grid" | "gridcell" | "group" | "link" | "listbox" | "menu" | "menubar"
@@ -291,9 +308,9 @@ priv fn locator_state(rt: js.Runtime, n: base.NodeId, key: str) -> str {
     match key {
         "disabled" => locator_flag(locator_disabled(h, n))
         "checked" | "pressed" => {
-            if key == "checked" && d.is_element(n, base.atom.INPUT) && lower_ascii(attr_text(d, n, "type")) is "checkbox" | "radio" {
+            if key == "checked" && d.is_element(n, base.atom.INPUT) {
                 if web.HTMLInputElement_indeterminate(rt, n) { return "mixed" }
-                return locator_flag(web.HTMLInputElement_checked(d, n))
+                if lower_ascii(attr_text(d, n, "type")) is "checkbox" | "radio" { return locator_flag(web.HTMLInputElement_checked(d, n)) }
             }
             let value = lower_ascii(attr_text(h.doc, n, "aria-$key"))
             if value == "mixed" { "mixed" } else { locator_flag(value == "true") }
@@ -327,10 +344,13 @@ priv fn locator_names_from_text(role: str, inside: bool) -> bool {
 }
 
 @derive(Copy)
+priv enum LocatorReference { None, Native, Aria }
+
+@derive(Copy)
 priv struct LocatorName {
     root: base.NodeId
     skip: base.NodeId = base.NO_NODE
-    refer: bool = false
+    refer: LocatorReference = .None
     description: bool = false
     inside: bool = false
     all: bool = false
@@ -338,11 +358,12 @@ priv struct LocatorName {
 }
 
 /// A hidden element referenced directly still gives a name, including its
-/// hidden descendants. References inside a referenced label are not followed.
-priv fn locator_join_names(h: web.Host, labels: AxLabels, nodes: Vec<base.NodeId>, ask: LocatorName, mut seen: Set<u32>) -> str fails { LocatorError } {
+/// hidden descendants. Native labels and captions may use aria-labelledby.
+/// A node reached through aria-labelledby cannot follow it a second time.
+priv fn locator_join_names(h: web.Host, labels: AxLabels, nodes: Vec<base.NodeId>, ask: LocatorName, mut seen: Set<u32>, via: LocatorReference = .Native) -> str fails { LocatorError } {
     let parts: Vec<str> = []
     for node in nodes {
-        let ref = LocatorName { root: ask.root, skip: ask.skip, refer: true, all: ask.all || locator_hidden(h, node), depth: ask.depth + 1 }
+        let ref = LocatorName { root: ask.root, skip: ask.skip, refer: via, all: ask.all || locator_hidden(h, node), depth: ask.depth + 1 }
         let text = locator_say(h, labels, node, locator_role(h, labels, node), ref, mut seen)?
         if text != "" { parts.push(move text) }
     }
@@ -473,7 +494,7 @@ priv fn locator_native_name(h: web.Host, labels: AxLabels, n: base.NodeId, ask: 
             let alt = attr_text(d, n, "alt")
             if alt.trim() != "" { return .Some(alt) }
         }
-        "option" => {
+        "option" | "optgroup" => {
             let label = attr_text(d, n, "label")
             if label.trim() != "" { return .Some(label) }
         }
@@ -536,13 +557,13 @@ priv fn locator_name_source(h: web.Host, labels: AxLabels, n: base.NodeId, role:
     if d.has_attr(n, base.atom.ARIA_LABELLEDBY) {
         let refs = ax_refs(h, n, "aria-labelledby")
         labelled = !refs.is_empty()
-        if labelled && !ask.refer {
-            let name = locator_join_names(h, labels, refs, ask, mut seen)?
+        if labelled && !(ask.refer is .Aria) {
+            let name = locator_join_names(h, labels, refs, ask, mut seen, .Aria)?
             if name.trim() != "" { return .Some(name) }
         }
     }
     let _ = seen.insert(n.ix)
-    if !ask.description && n != ask.root && (ask.inside || ask.refer) {
+    if !ask.description && n != ask.root && (ask.inside || !(ask.refer is .None)) {
         if role is "textbox" | "searchbox" {
             if d.is_element(n, base.atom.INPUT) { return .Some(labels.values.lookup(n.ix) ?? attr_text(d, n, "value")) }
             if d.is_element(n, base.atom.TEXTAREA) { return .Some(labels.values.lookup(n.ix) ?? d.text_content(n)) }
@@ -560,7 +581,7 @@ priv fn locator_name_source(h: web.Host, labels: AxLabels, n: base.NodeId, role:
     if !(role is "none" | "presentation") {
         if locator_native_name(h, labels, n, ask, labelled, mut seen)? is .Some(text) { return .Some(text) }
     }
-    if ask.refer || ask.description || locator_names_from_text(role, ask.inside) || d.is_element(n, base.atom.SUMMARY) { return .None }
+    if !(ask.refer is .None) || ask.description || locator_names_from_text(role, ask.inside) || d.is_element(n, base.atom.SUMMARY) { return .None }
     .Some(if role is "none" | "presentation" { "" } else { attr_text(d, n, "title") })
 }
 

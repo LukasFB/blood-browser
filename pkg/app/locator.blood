@@ -1,5 +1,5 @@
-/// Native queries on a single live document. Query results contain node
-/// numbers only; the two adapters decide whether to read or wrap them.
+/// Resolve a query on one live document. Direct reads and element arguments
+/// use the same ordered node IDs and per-query indexes.
 namespace app
 
 priv struct LocatorResult { nodes: Vec<base.NodeId>, labels: AxLabels, index: LocatorTextIndex }

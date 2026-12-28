@@ -11,10 +11,6 @@ await chromium.launch({ executablePath: '/path/to/blood-browser' })
 
 It connects by the bare `ws://` address, by HTTP discovery, by the full browser address, and by launch over a port or a pipe (`node tests/cdp/connect.mjs PATH` checks each). It listens on 127.0.0.1 unless `--host` says otherwise, and then it wants `--token` or `BLOOD_BROWSER_TOKEN`. It refuses browsers (`Origin`) and rebound host names. With `--remote-debugging-pipe` it opens no port, except when `--remote-debugging-port` is given too. Chrome's flags are accepted; the ones that mean something here are `--remote-debugging-port`, `--remote-debugging-pipe`, `--window-size`, `--user-agent`, `--lang`, `--proxy-server`, `--proxy-bypass-list`, `--ignore-certificate-errors`, `--user-data-dir` (`DevToolsActivePort`, and the default context's persistent cookies and `localStorage`) and `--no-startup-window`.
 
-## Shadow DOM lookup
-
-An optional `Runtime.callFunctionOn` argument `{ "bloodNoShadowRoots": true }` evaluates to a boolean in the target world just before the call. A true value lets a synchronous selector skip looking for shadow hosts. Discard the hint after a yield or any callback that can attach a shadow root. A false or absent value requires the ordinary traversal, including on earlier builds. The flag is conservative and may stay false after removal. Standard CDP arguments take precedence. No helper is installed in page JavaScript.
-
 ## How it works
 
 ```

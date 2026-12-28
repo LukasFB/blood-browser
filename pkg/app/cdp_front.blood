@@ -112,7 +112,6 @@ priv struct CdpConfig {
     /// Asked for by name: with a pipe there's no port otherwise.
     port_given: bool = false
     pipe: bool = false
-    selector_pipe: bool = false
     /// Open a blank page at the start, as Chrome does.
     first_page: bool = true
     first_url: str = "about:blank"
@@ -197,7 +196,6 @@ priv struct Front {
     peers: Vec<Peer> = []
     sessions: Vec<Sess> = []
     by_sid: Map<str, u32>
-    selectors: SelectorPipe = SelectorPipe {}
     contexts: Vec<Context> = []
     workers: Vec<WorkerRec> = []
     targets: Vec<Target> = []
@@ -510,7 +508,6 @@ priv fn peer_event(mut f: Front, i: u64, ev: std.sys.PollEvent) needs { std.sys.
             if n == 0 { drop_peer(mut f, i); return }
             if f.peers[i].pending { drop_peer(mut f, i); return }
             f.peers[i].rx.push_bytes(f.scratch.view_range(0, n.to_u64()))
-            if pipe && f.cfg.selector_pipe { selector_limit(mut f, i, n.to_u64()) }
             if f.cfg.tool_policy.enabled && f.peers[i].rx.len() > MCP_SIZE + 262144 { drop_peer(mut f,i); return }
             if pipe || n < 262_144 { break }
         }
@@ -600,11 +597,10 @@ priv fn assign_page(mut f: Front, t: u64, may_wait: bool) needs { std.sys.Host, 
 /// The target whose process shows `t`.
 priv fn host_of(f: Front, t: u64) -> u64 { f.targets[t].host ?? t }
 
-priv fn to_page(mut f: Front, at: u64, kind: u8, session: u32, body: [u8], ticket: u64 = 0) needs { std.sys.Poll, Sys } {
+priv fn to_page(mut f: Front, at: u64, kind: u8, session: u32, body: [u8]) needs { std.sys.Poll, Sys } {
     let t = host_of(f, at)
     if f.targets[t].fd < 0 && !f.targets[t].waiting { return }
-    if kind == FRAME_SELECTOR { selector_frame(mut f.targets[t].tx, session, ticket, body) }
-    else { push_frame(mut f.targets[t].tx, kind, session, body) }
+    push_frame(mut f.targets[t].tx, kind, session, body)
     if !f.targets[t].waiting { owe_page(mut f, t) }
     else if f.targets[t].dormant && (kind != FRAME_CTL || f.targets[t].tx.len() > 65536) {
         // Commands need a real page. Also cap deferred state even if a
@@ -711,13 +707,6 @@ priv fn page_event(mut f: Front, t: u64, ev: std.sys.PollEvent) needs { std.sys.
         let s = session.to_u64()
         if s < f.sessions.len() && f.sessions[s].live && host_of(f, f.sessions[s].target.to_u64()) == t {
             let peer = f.sessions[s].peer
-            if kind == FRAME_SELECTOR {
-                if selector_peer(f, peer) && selector_result(mut f.selectors, mut f.peers[peer], session, f.targets[t].rx.view_range(from, end)) {
-                    owe_peer(mut f, peer)
-                }
-                continue
-            }
-            if session == f.selectors.initial { continue }
             answered(mut f.sessions[s], f.targets[t].rx.view_range(from, end))
             if peer == std.u64.MAX {
                 let body = std.slice.to_vec(f.targets[t].rx.view_range(from, end))
@@ -946,8 +935,7 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
     if f.cfg.first_page && !f.cfg.private_clients {
         let ctx = f.contexts[0].id.clone()
         let url = f.cfg.first_url.clone()
-        let first = open_target(mut f, ctx, url, "")
-        if f.cfg.selector_pipe && first is .Some(t) { f.selectors.first = f.targets[t].id.clone() }
+        let _ = open_target(mut f, ctx, url, "")
     }
     f.starting = false
     prime_pool(mut f)

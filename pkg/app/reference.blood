@@ -17,7 +17,6 @@ WebDriver HTTP and WebDriver BiDi server. Keep it private.
 """
 
 priv const CDP_HELP: str = """
-blood-browser --selector-pipe [--remote-debugging-pipe] [OPTIONS] [URL]
 blood-browser serve --cdp [--webdriver] [OPTIONS] [URL]
 blood-browser serve --webdriver [--cdp] [OPTIONS]
 Browser control server, separate from the rendering API.
@@ -35,7 +34,6 @@ Browser control server, separate from the rendering API.
   --shared  Share a browser between clients instead of isolating connections
   --no-first-page  Do not open an initial page
   --remote-debugging-pipe  Use the launcher pipe instead of a listener
-  --selector-pipe  Enable native selector requests on the launcher pipe (fd 3/4)
   --no-startup-window  Do not open an initial page
   --user-data-dir=DIR  DevToolsActivePort; also persistent cookies and local storage for an unauthenticated shared browser
   --enable-back-forward-cache  Enable the back/forward cache
