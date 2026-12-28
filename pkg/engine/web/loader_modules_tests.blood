@@ -50,3 +50,164 @@ test "a module that didn't come is the element's affair, one with wrong code or 
         assert said.contains(want[i - 1])
     }
 }
+
+test "more than 1024 small modules load once and share live exports" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.module_loader = .Some(page_module_loader())
+    rt.host.o.scripts = true
+    let imports: Vec<str> = []
+    for i in 0..1030 { imports.push("import './$i.js';") }
+    let url = "https://example.test/"
+    let source = std.text.join(imports, "")
+    rt.host.set_content("<script type=module>$source import { read } from './0.js';globalThis.answer=read()</script>", url)
+    assert rt.host.view.scripts.modules.len() == 1030
+    for i in 1..1031 {
+        script_response(mut rt.host, i.to_u32(), 200, "text/javascript", "globalThis.n=(globalThis.n||0)+1;export function read(){return globalThis.n}", .None)
+    }
+    eval_module(mut rt, 0)?
+    rt.run_jobs()?
+    assert rt.eval_script("answer", url)? == js.Value.int(1030)
+}
+
+test "module fetches share a bounded window across failure, HTTP error and success" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    for i in 0..MODULE_FETCHES+3 {
+        assert module_dependency(mut h, "https://example.test/$i.js", false) == i.to_u32()
+    }
+    assert h.active.to_u64() == MODULE_FETCHES && h.view.scripts.fetching.active == MODULE_FETCHES
+    let queued = "https://example.test/$MODULE_FETCHES.js"
+    assert import_request(mut h, queued, false) == MODULE_FETCHES.to_u32()
+    assert h.view.scripts.fetching.queue.len() == 3
+    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address")
+    assert h.view.scripts.items[0].state is .Failed && h.view.scripts.fetching.next == 1
+    script_response(mut h, 1, 404, "text/javascript", "", .None)
+    assert h.view.scripts.items[1].state is .Failed && h.view.scripts.fetching.next == 2
+    script_response(mut h, 2, 200, "text/javascript", "export let x=1", .None)
+    assert h.view.scripts.fetching.active == MODULE_FETCHES && h.view.scripts.fetching.next == 3
+    assert h.active.to_u64() == MODULE_FETCHES + 3
+}
+
+test "module graph limits allow reuse but refuse new loads and emit one diagnostic" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.tools.on = true
+    let url = "https://example.test/"
+    h.view.scripts.graph.count = MODULE_LIMIT - 1
+    h.set_content("<script type=module src='/a.js'></script><script type=module src='/b.js'></script>", url)
+    assert h.view.scripts.modules.len() == 1
+    let requests = h.active
+    assert module_dependency(mut h, "https://example.test/a.js", false) == 0
+    assert module_dependency(mut h, "https://example.test/a.js", true) == NO_SLOT
+    assert import_request(mut h, "https://example.test/c.js", false) == NO_SLOT
+    assert h.active == requests && h.tools.events.len() == 1
+    assert h.tools.events[0] is .Log { text, level, failed, .. } && level == "error" && failed == 0 && text.contains("too many modules")
+}
+
+test "a rejected module budget stops expansion before scheduling dependencies" {
+    for exhausted in 0..3 {
+        let h = Host.offline()?
+        defer h.close()
+        h.o.scripts = true
+        let ix = import_request(mut h, "https://example.test/a.js", false)
+        let active = h.active
+        if exhausted == 0 { h.view.scripts.graph.source = MODULE_SOURCE }
+        if exhausted == 1 { h.view.scripts.graph.syntax = MODULE_SYNTAX }
+        if exhausted == 2 { h.view.scripts.graph.edges = MODULE_EDGES }
+        script_response(mut h, ix, 200, "text/javascript", "import './b.js'", .None)
+        assert h.view.scripts.items[ix].state is .Failed && h.view.scripts.items[ix].program.is_empty()
+        assert h.view.scripts.items[ix].deps.is_empty() && h.active == active
+        assert runnable(h.view.scripts, ix) && !graph_loaded(h.view.scripts, ix)
+    }
+}
+
+test "reopening the same realm drops pending fetches but retains the module budget" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.set_content("", "https://example.test/")
+    for i in 0..MODULE_FETCHES+1 {
+        assert module_dependency(mut h, "https://example.test/$i.js", false) != NO_SLOT
+    }
+    let charged = h.view.scripts.graph.urls
+    assert module_source(mut h, MODULE_SOURCE - 2)
+    reopen(mut h)
+    assert h.active == 0 && h.view.scripts.modules.is_empty()
+    assert h.view.scripts.graph.count == MODULE_FETCHES + 1
+    assert h.view.scripts.graph.urls == charged && !module_source(mut h, 3)
+    assert module_dependency(mut h, "https://example.test/next.js", false) == 0
+    assert h.active == 1
+}
+
+test "a redirect must fit alongside the original module map key" {
+    for fits in [true, false] {
+        let h = Host.offline()?
+        defer h.close()
+        h.o.scripts = true
+        let ix = module_dependency(mut h, "https://example.test/a", false)
+        let url = "https://example.test/new/a.js"
+        h.view.scripts.graph.urls = MODULE_URLS - url.len()
+        if !fits { h.view.scripts.graph.urls += 1 }
+        let head = net.Head { status: 200, status_text: "OK", url: url.clone(), redirected: true, headers: [], protocol: "h2" }
+        script_response(mut h, ix, 200, "text/javascript", "export let x=1", .Some(move head))
+        assert (h.view.scripts.items[ix].state is .Done) == fits
+        assert (h.view.scripts.items[ix].url == url) == fits
+        if fits { assert h.view.scripts.graph.urls == MODULE_URLS }
+        assert module_dependency(mut h, "https://example.test/a", false) == ix
+    }
+}
+
+test "an object URL is captured before revocation even when all fetch slots are taken" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.set_content("", "https://example.test/")
+    h.io.tap.mode = .Hold
+    for i in 0..MODULE_FETCHES {
+        assert module_dependency(mut h, "https://example.test/$i.js", false) != NO_SLOT
+    }
+    let url = "blob:https://example.test/code"
+    h.network.objects.insert(url.clone(), Blob { mime: "text/javascript", data: std.bytes.of_str("export let x=1") })
+    let ix = module_dependency(mut h, url, false)
+    let _ = h.network.objects.remove(url)
+    assert ix != NO_SLOT && h.backlog.len() == 2
+    assert h.backlog[1] is .Done { bytes, .. } && std.text.from_utf8_lossy(bytes) == "export let x=1"
+    assert h.view.scripts.graph.source == 14
+}
+
+test "queued module scripts keep the credentials and priority chosen at insertion" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.io.tap.mode = .Hold
+    let parts: Vec<str> = []
+    for i in 0..MODULE_FETCHES { parts.push("<script type=module src='/$i.js'></script>") }
+    parts.push("<script type=module src='https://cdn.test/a.js' crossorigin='anonymous' fetchpriority='high'></script>")
+    h.set_content(std.text.join(parts, ""), "https://example.test/")
+    assert h.io.tap.held.len() == MODULE_FETCHES
+    let node = h.view.scripts.items[MODULE_FETCHES].node
+    h.doc.set_attr(node, base.atom.CROSSORIGIN, "use-credentials")
+    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address")
+    assert h.io.tap.held.len() == MODULE_FETCHES + 1
+    assert h.io.tap.held[MODULE_FETCHES].1.credentials == .SameOrigin
+    assert h.io.tap.held[MODULE_FETCHES].1.priority == .High
+}
+
+test "an inline root can finish after a refused dependency without a network failure" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.scripts = true
+    rt.host.tools.on = true
+    rt.host.view.scripts.graph.count = MODULE_LIMIT - 1
+    let active = rt.host.active
+    rt.host.set_content("<script type=module>import './extra.js'</script>", "https://example.test/")
+    assert rt.host.view.scripts.items.len() == 1
+    assert runnable(rt.host.view.scripts, 0) && !graph_loaded(rt.host.view.scripts, 0)
+    assert import_request(mut rt.host, "https://example.test/another.js", false) == NO_SLOT
+    assert rt.host.active == active && rt.host.view.scripts.modules.is_empty()
+    assert rt.host.tools.events.len() == 1
+    assert rt.host.tools.events[0] is .Log { text, level, failed, .. } && level == "error" && failed == 0 && text.contains("Module import refused")
+}

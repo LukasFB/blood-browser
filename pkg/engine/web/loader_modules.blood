@@ -46,6 +46,101 @@ priv fn mapped_url(entries: Map<str, str>, name: str, from: str) -> Option<str> 
     .Some(u.text.clone())
 }
 
+// The realm can outlive a document. A count alone rejects applications
+// split into many small files and says little about what the loader retains.
+priv const MODULE_LIMIT: u64 = 4096
+priv const MODULE_EDGES: u64 = 65536
+priv const MODULE_URLS: u64 = 4 * 1024 * 1024
+priv const MODULE_SOURCE: u64 = js.PAGE_LIMIT / 8
+priv const MODULE_SYNTAX: u64 = js.PAGE_LIMIT / 2
+priv const MODULE_FETCHES: u64 = 8
+
+priv struct ModuleBudget {
+    count: u64 = 0
+    urls: u64 = 0
+    source: u64 = 0
+    syntax: u64 = 0
+    edges: u64 = 0
+    reported: bool = false
+}
+
+@derive(Copy)
+priv struct ModuleFetch {
+    ix: u32
+    credentials: net.Credentials
+    priority: net.Priority
+}
+
+priv struct ModuleRequests {
+    active: u64 = 0
+    queue: Vec<ModuleFetch> = []
+    next: u64 = 0
+}
+
+priv fn refuse_module(mut h: Host, reason: str) -> bool {
+    if !h.view.scripts.graph.reported {
+        h.view.scripts.graph.reported = true
+        let text = "Module import refused: $reason."
+        h.note(text)
+        if h.tools.on {
+            h.tools.events.push(.Log { doc: h.at, source: "javascript", level: "error", text: move text, url: "", failed: 0 })
+        }
+    }
+    false
+}
+
+// Resolve a duplicate before charging. A dependency can finish while the
+// graph is full, and a later import of it must still see the same namespace.
+priv fn admit_module(mut h: Host, url: str) -> bool {
+    if h.view.scripts.graph.count >= MODULE_LIMIT { return refuse_module(mut h, "too many modules") }
+    if !module_url(mut h, url) { return false }
+    h.view.scripts.graph.count += 1
+    true
+}
+
+priv fn module_url(mut h: Host, url: str) -> bool {
+    if url.len() > MODULE_URLS - h.view.scripts.graph.urls { return refuse_module(mut h, "module URL budget exceeded") }
+    h.view.scripts.graph.urls += url.len()
+    true
+}
+
+priv fn module_source(mut h: Host, bytes: u64) -> bool {
+    if bytes > MODULE_SOURCE - h.view.scripts.graph.source { return refuse_module(mut h, "module source budget exceeded") }
+    h.view.scripts.graph.source += bytes
+    true
+}
+
+// Charge allocated capacity, not just source length. A tree can move from
+// the loader to the runtime without being released. Never charge it twice.
+priv fn module_tree(mut h: Host, tree: js.ast.Program) -> bool {
+    let bytes = js.tree_bytes(tree)
+    if bytes > MODULE_SYNTAX - h.view.scripts.graph.syntax { return refuse_module(mut h, "module syntax budget exceeded") }
+    if tree.requests.len() > MODULE_EDGES - h.view.scripts.graph.edges { return refuse_module(mut h, "too many module dependencies") }
+    h.view.scripts.graph.syntax += bytes
+    h.view.scripts.graph.edges += tree.requests.len()
+    true
+}
+
+// Keep pending modules addressable while waiting for a fetch slot. Both
+// successful and failed network responses let the next request start.
+priv fn module_received(mut h: Host, ix: u32) {
+    if h.view.scripts.items[ix].url.starts_with("blob:") { return }
+    if h.view.scripts.fetching.active == 0 { return }
+    let at = h.view.scripts.fetching.next
+    if at == h.view.scripts.fetching.queue.len() {
+        h.view.scripts.fetching.active -= 1
+        return
+    }
+    let next = h.view.scripts.fetching.queue[at]
+    h.view.scripts.fetching.next += 1
+    let req = net.Request {
+        url: h.view.scripts.items[next.ix].url.clone(), dest: .Script, referrer: h.doc.url.clone()
+        mode: .Cors, credentials: next.credentials, priority: next.priority
+    }
+    let id = h.request(move req, .Script(next.ix))
+    data_request(mut h, id)
+}
+
 priv fn module_imports(mut h: Host, ix: u32) {
     let source = std.mem.take(mut h.view.scripts.items[ix].src)
     let external = h.view.scripts.items[ix].external && !h.view.scripts.items[ix].url.starts_with("data:")
@@ -57,6 +152,7 @@ priv fn module_imports(mut h: Host, ix: u32) {
             return
         }
     }
+    if !module_tree(mut h, tree) { h.view.scripts.items[ix].state = .Failed; return }
     let from = h.view.scripts.items[ix].url.clone()
     for r in tree.requests {
         let name = std.text.from_utf8_lossy(tree.str(r.specifier))
@@ -118,7 +214,7 @@ priv fn module_dependency(mut h: Host, url: str, json: bool) -> u32 {
     if h.view.scripts.modules.lookup(url) is .Some(dep) {
         return if h.view.scripts.items[dep].json == json { dep } else { NO_SLOT }
     }
-    if h.view.scripts.modules.len() >= 1024 { h.note("too many module imports"); return NO_SLOT }
+    if !admit_module(mut h, url) { return NO_SLOT }
     let dep = h.view.scripts.items.len().to_u32()
     h.view.scripts.modules.insert(base.own(url), dep)
     h.view.scripts.items.push(Script {
