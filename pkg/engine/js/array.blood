@@ -157,6 +157,16 @@ priv fn array_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
             for i in lo..hi { rt.list_set(list, i.to_u32(), x) }
             return o
         }
+        // Array(n) starts with no list. A full fill will use every slot. Reserve
+        // once within the same bound as new_array_sized, keeping the checked writes below.
+        if lo == 0 && hi == n && n <= 0x0010_0000 && free_elements(rt, o, n) && rt.elems(o.ix()) == 0 {
+            let bytes = ((n | 1) + 1) * 8
+            if bytes <= rt.heap_limit.saturating_sub(rt.live_bytes + rt.debt) {
+                rt.poll()?
+                let slots = rt.new_list(n.to_u32())
+                set_elems(mut rt, o.ix(), slots)
+            }
+        }
         for i in lo..hi {
             if i % 256 == 0 { rt.poll()? }
             let key = rt.key_at(i)
