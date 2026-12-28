@@ -4,7 +4,7 @@ namespace app
 
 priv fn wants_cdp(args: [str]) -> bool {
     let serve = args.len() > 0 && args[0] == "serve"
-    for a in args { if a.starts_with("--remote-debugging-") || (serve && a == "--cdp") { return true } }
+    for a in args { if a.starts_with("--remote-debugging-") || a == "--selector-pipe" || (serve && a == "--cdp") { return true } }
     false
 }
 
@@ -90,6 +90,7 @@ priv fn cdp_config(args: [str], secret: str) -> CdpConfig fails { ApiError } {
         match name {
             "--port" | "--remote-debugging-port" => { c.port = number_in(name, value, 65_535)?.to_u16(); c.port_given = true }
             "--remote-debugging-pipe" => c.pipe = true
+            "--selector-pipe" => { c.pipe = true; c.selector_pipe = true }
             "--enable-automation" | "--enable-unsafe-extension-debugging" => if !serve { automation = true }
             "--auto-open-devtools-for-tabs" => c.auto_inspect = true
             "--disable-extensions" => extensions_disabled = true

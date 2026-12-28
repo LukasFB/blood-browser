@@ -5,6 +5,9 @@ installing a selector script in the page. The browser resolves the query
 against the current document each time. It keeps no locator handles between
 requests. The client decides when to wait, retry, assert or act.
 
+Local callers can send the same request over the [selector pipe](SELECTOR_PIPE.md).
+That transport also works without a CDP client on the initial page.
+
 ## Query a page
 
 Use a page CDP session. Check `locatorVersion === 1` in the result of

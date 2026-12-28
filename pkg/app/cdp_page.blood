@@ -479,7 +479,14 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
                 break
             }
             let t = tab_for(tabs, frames[i])
-            if t >= tabs.len() { continue }
+            if t >= tabs.len() {
+                // A frame can disappear between routing and execution.
+                if frames[i][0] == FRAME_SELECTOR && frames[i].len() >= 13 && !tabs.is_empty() {
+                    selector_missing(mut tabs[0].tx, frames[i])
+                    send_reply(mut tabs[0], page.host.tools)
+                }
+                continue
+            }
             // During this pass a popup may have started a navigation.
             // A command for its opener also drains the shared tap; don't
             // let it steal Start or Head using the previous pass's list.
@@ -562,6 +569,7 @@ priv fn has_session(c: Cdp, ix: u32) -> bool {
 priv fn tab_for(tabs: Vec<Cdp>, f: [u8]) -> u64 {
     if f.len() < 5 { return tabs.len() }
     let n = std.bytes.load_u32_le(f, 1)
+    if f[0] == FRAME_SELECTOR { return tabs.find_index({ c => selector_tab(c, n) }) ?? tabs.len() }
     if f[0] == FRAME_CDP || f[0] == web.FRAME_QUEUED || f[0] == FRAME_DRIVER { return tabs.find_index({ c => has_session(c, n) }) ?? tabs.len() }
     let v = std.json.decode_value_bytes(f[5..], 512) catch { std.json.Bad { .. } => return tabs.len() }
     let op = j_str(v, "op")
@@ -634,7 +642,16 @@ priv fn new_windows(mut tabs: Vec<Cdp>, mut p: web.Page) -> bool {
 priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks } {
     if f.len() < 5 { return }
     let session = f[1].to_u32() | (f[2].to_u32() << 8) | (f[3].to_u32() << 16) | (f[4].to_u32() << 24)
-    let v = std.json.decode_value_bytes(f[5..], 512) catch { std.json.Bad { .. } => { c.damaged = true; return } }
+    let selector = f[0] == FRAME_SELECTOR
+    let start: u64 = if selector { 13 } else { 5 }
+    if f.len() < start { c.damaged = true; return }
+    let v = std.json.decode_value_bytes(f[start..], 512) catch {
+        std.json.Bad { .. } => {
+            if selector { selector_frame(mut c.tx, session, std.bytes.load_u64_le(f, 5), selector_error(-32700, "Invalid selector JSON")) }
+            else { c.damaged = true }
+            return
+        }
+    }
     if f[0] == FRAME_TOOL { tool_enter(mut c,mut p,v); return }
     if f[0] == FRAME_DRIVER {
         c.whole = true
@@ -643,13 +660,20 @@ priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks
         return
     }
     if f[0] == FRAME_CTL { front_says(mut c, mut p, session, v); return }
-    let id = if v.get_view("id") is .Some(x) { x.as_i64() ?? 0 } else { 0 }
-    let method = j_str(v, "method")
+    let id = if !selector && v.get_view("id") is .Some(x) { x.as_i64() ?? 0 } else { 0 }
+    let method = if selector { "" } else { j_str(v, "method") }
     p.host.enter(p.top)
-    if !c.asleep.is_empty() { wake_worker(mut c, mut p, session) }
+    if !selector && !c.asleep.is_empty() { wake_worker(mut c, mut p, session) }
     c.home = 0
     c.whole = false
-    for s in c.sess { if s.ix == session { c.home = s.worker; c.whole = s.whole } }
+    let initial = false
+    for s in c.sess {
+        if s.ix != session { continue }
+        c.home = s.worker
+        c.whole = s.whole
+        initial = selector && s.sid == "."
+        break
+    }
     // Checkpoints run at the task boundary. Do not pump the restored
     // scheduler before the client receives the acknowledgement.
     if method is "Blood.checkpoint" | "Blood.restore" {
@@ -664,7 +688,9 @@ priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks
     let inner = c.home != 0 && c.frames[c.home].remote && c.frames[c.home].doc < p.host.documents()
     if inner { p.top = c.frames[c.home].doc; p.host.enter(p.top) }
     let began = if c.trace.on { std.perf.now_ns() } else { 0u64 }
-    let r = if v.get_view("params") is .Some(params) {
+    let r = if selector {
+        try selector_command(c, mut p, initial, v)
+    } else if v.get_view("params") is .Some(params) {
         try page_command(mut c, mut p, session, id, method, params)
     } else {
         try page_command(mut c, mut p, session, id, method, .Null)
@@ -685,6 +711,10 @@ priv fn wire_frame(mut c: Cdp, mut p: web.Page, f: [u8]) needs { std.tasks.Tasks
         trace_event(mut c.trace, "RunTask", "toplevel", "X", "{}", start)
     }
     if f[0] == web.FRAME_QUEUED { return }
+    if selector {
+        selector_answer(mut c.tx, session, std.bytes.load_u64_le(f, 5), r)
+        return
+    }
     match move r {
         .Ok(.Some(body)) => c.answer(session, id, .Ok(move body))
         .Ok(.None) => {}
