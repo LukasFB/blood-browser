@@ -1,5 +1,89 @@
 namespace web
 
+test "focus layout resnaps transformed descendants before geometry reads" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.layout_mode = .Batch
+    lab(mut rt,"""
+        <!doctype html><style>
+          #port {width:180px;height:80px;overflow:auto;scrollbar-width:none;scroll-snap-type:y mandatory}
+          #port>div {height:120px;scroll-snap-align:start}
+          #port>#area {width:70px;height:40px;transform:translateY(2px)}
+          #port>#area:focus {transform:translateY(13px)}
+          #port>#area:focus-visible {transform:translateY(21px)}
+        </style><div id=port><div></div><div id=area tabindex=0></div><div></div></div>
+        """)
+    rt.host.doc.log_mutations = true
+    assert run(mut rt,"port.scrollTop=122;port.scrollTop") == "122"
+    assert run(mut rt,"area.focus({preventScroll:true,focusVisible:false});port.scrollTop") == "133"
+    assert run(mut rt,"area.blur();port.scrollTop") == "122"
+    assert run(mut rt,"area.focus({preventScroll:true,focusVisible:true});port.scrollTop") == "141"
+    assert run(mut rt,"area.getBoundingClientRect().top-port.getBoundingClientRect().top") == "0"
+}
+
+test "focus layout respects a changed containing block on the document root" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.layout_mode = .Batch
+    lab(mut rt,"""
+        <!doctype html><html tabindex=0><style>
+          html{width:300px;filter:contrast(110%)}
+          html:focus {will-change:transform}
+          #pinned {position:fixed;left:0;right:0;top:0;height:10px}
+        </style><body><div id=pinned></div></body></html>
+        """)
+    rt.host.doc.log_mutations = true
+    assert run(mut rt,"var prior=pinned.getBoundingClientRect().width;prior>300") == "true"
+    assert run(mut rt,"document.documentElement.focus({preventScroll:true});pinned.getBoundingClientRect().width") == "300"
+    assert run(mut rt,"document.documentElement.blur();pinned.getBoundingClientRect().width===prior") == "true"
+}
+
+test "focus layout updates the scrollbar gutter and unboxed details content" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.layout_mode = .Batch
+    lab(mut rt,"""
+        <!doctype html><style>
+          #bar {width:180px;height:80px;overflow:auto;scrollbar-gutter:stable}
+          #bar::-webkit-scrollbar {width:7px}
+          #bar:focus::-webkit-scrollbar {width:19px}
+          #inner {width:100%;height:100px}
+          details {display:contents}
+          details:focus-within::details-content {display:none}
+          summary {display:block;height:10px}
+          #line {height:29px}
+        </style><div id=bar tabindex=0><div id=inner></div></div>
+        <main id=holder><details open><summary tabindex=0 id=opener></summary><div id=line></div></details></main>
+        """)
+    rt.host.doc.log_mutations = true
+    assert run(mut rt,"inner.getBoundingClientRect().width") == "173"
+    assert run(mut rt,"bar.focus({preventScroll:true});inner.getBoundingClientRect().width") == "161"
+    assert run(mut rt,"opener.focus({preventScroll:true});holder.getBoundingClientRect().height") == "10"
+    assert run(mut rt,"inner.getBoundingClientRect().width") == "173"
+    assert run(mut rt,"opener.blur();holder.getBoundingClientRect().height") == "39"
+}
+
+test "interaction flags create generated boxes through a display contents ancestor" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.o.layout_mode = .Batch
+    rt.host.o.check_layout = true
+    lab(mut rt,"""
+        <!doctype html><style>
+          #wrap { display:contents }
+          #field { height:11px }
+          #wrap:focus-within::before { content:""; display:block; height:23px }
+        </style>
+        <main id=m><div id=wrap><div id=field tabindex=0></div></div></main>
+        """)
+    rt.host.doc.log_mutations = true
+    assert run(mut rt,"m.getBoundingClientRect().height") == "11"
+    assert rt.host.view.tree.has_inputs()
+    assert run(mut rt,"field.focus({preventScroll:true}); wrap.matches(':focus-within')") == "true"
+    assert run(mut rt,"m.getBoundingClientRect().height") == "34"
+    assert run(mut rt,"field.blur(); m.getBoundingClientRect().height") == "11"
+}
+
 test "paint journals remap shared text, anonymous wrappers, and discarded whitespace atomically" {
     let rt = js.Runtime.new()?
     defer rt.close()
