@@ -190,3 +190,28 @@ test "the table of names every parser starts with is what hashing them gives" {
     let seeded = names_seeded(0)
     assert seeded.slots.eq(n.slots) && seeded.strs.len() == n.strs.len() && seeded.info.len() == n.info.len()
 }
+
+test "raw template parts use source ranges except where CR or CRLF must be normalized" {
+    let source = "tag`one\\nlonger$${x}a\\tb\r\nc\\\rd\\u0021\\\r\ne$${y}\\x61`"
+    let t = script(source)?
+    let tag = t.nodes[t.nodes[t.list(t.body)[0]].a]
+    let template = t.nodes[tag.b]
+    let cooked = t.list(template.a)
+    let raw = t.list(template.b)
+    assert t.text().eq(source)
+    assert t.str(cooked[0]).eq("one\nlonger") && t.str(raw[0]).eq(r"one\nlonger")
+    assert t.str(cooked[1]).eq("a\tb\ncd!e") && t.str(raw[1]).eq("a\\tb\nc\\\nd\\u0021\\\ne")
+    assert t.str(cooked[2]).eq("a") && t.str(raw[2]).eq(r"\x61")
+    assert t.strs[raw[0]].from == 4 && t.strs[raw[2]].from < IN_EXTRA
+}
+
+test "owned source and decoded strings keep their exact bytes around the first word boundary" {
+    let source = "['', '\\\n', 'a', '\\x61', 'abcdefg', 'abcdef\\x67', 'abcdefgh', 'abcdefg\\x68', 'abcdefghi', 'abcdefgh\\x69']"
+    let t = parse_owned(std.bytes.of_str(source), .Script, Options {})?
+    assert t.text().eq(source) && t.source.len() == source.len() + js.ast.PADDING
+    let array = t.nodes[t.nodes[t.list(t.body)[0]].a]
+    let items = t.list(array.a)
+    for i in 0..5 {
+        assert t.nodes[items[2 * i]].a == t.nodes[items[2 * i + 1]].a
+    }
+}
