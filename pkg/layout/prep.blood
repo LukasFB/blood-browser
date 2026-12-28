@@ -91,6 +91,9 @@ pub struct Prep {
     priv fonts: Vec<u32> = []
     priv shaped: Vec<Shaped> = []
     priv faces: Vec<Vec<u32>> = []
+    // A run of new characters usually makes one query with different scalars.
+    priv query_tx: u32 = NONE
+    priv query: fonts.Query = fonts.Query { families:[] }
     priv rare: Map<(u32, u32), u32>
     priv breaks: Vec<u8> = []
     priv fallback: Map<(u32,u32),(f32,f32)> = Map.new()
@@ -242,8 +245,23 @@ pub fn Ctx.ready_from(mut c:Ctx,mut db:fonts.FontDb,i:u32,t:css.TextStyle) {
     c.ts[i].hyphen = std.f32.NAN
 }
 
+priv fn font_query(t: css.TextStyle) -> fonts.Query {
+    fonts.Query { families:t.families.clone(), weight:t.weight, slant:t.slant, stretch:t.stretch }
+}
+
 priv fn pick_face(mut db: fonts.FontDb, t: css.TextStyle, ch: u32) -> fonts.FaceId {
-    let query = fonts.Query { families:t.families.clone(), weight:t.weight, slant:t.slant, stretch:t.stretch }
+    select_face(mut db,t,font_query(t),ch)
+}
+
+priv fn prepared_face(mut p: Prep, mut db: fonts.FontDb, t: css.TextStyle, tx: u32, ch: u32) -> fonts.FaceId {
+    if p.query_tx != tx {
+        p.query = font_query(t)
+        p.query_tx = tx
+    }
+    select_face(mut db,t,p.query,ch)
+}
+
+priv fn select_face(mut db: fonts.FontDb, t: css.TextStyle, query: fonts.Query, ch: u32) -> fonts.FaceId {
     let chosen = db.select_language(query,ch,t.lang)
     db.css_instance(chosen, if t.optical_sizing { t.size * t.zoom } else { 0.0 }, t.variations)
 }
@@ -268,12 +286,12 @@ priv fn face_for(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, t
         if p.faces[tx].is_empty() { p.faces[tx] = Vec.filled(0x250, NONE) }
         let v = p.faces[tx][ch]
         if v != NONE { return v }
-        let f = if ch <= 32 { c.ts[tx].face.ix } else { pick_face(mut db, text_at(c,s,tx), ch).ix }
+        let f = if ch <= 32 { c.ts[tx].face.ix } else { prepared_face(mut p, mut db, text_at(c,s,tx), tx, ch).ix }
         p.faces[tx][ch] = f
         return f
     }
     if p.rare.get_view((tx, ch)) is .Some(v) { return v.to_owned() }
-    let f = pick_face(mut db, text_at(c,s,tx), ch).ix
+    let f = prepared_face(mut p, mut db, text_at(c,s,tx), tx, ch).ix
     p.rare.insert((tx, ch), f)
     f
 }
