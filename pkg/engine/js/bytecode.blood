@@ -440,6 +440,25 @@ priv const DIRECT: u32 = 78
 priv const INVOKE: u32 = 114
 priv const BARE_CALL: u32 = 115
 
+/// A leading CLEAR of higher locals can follow the parameter copies.
+/// Keep the same word count and stop before any overlapping destination.
+priv fn argument_prefix(mut b: Builder) -> u32 {
+    let first = b.code[0]
+    let offset: u32 = if first & 255 == CLEAR { 1 } else { 0 }
+    let prefix: u32 = 0
+    while prefix < 8 && prefix + offset < b.code.len() {
+        let arg = b.code[prefix + offset]
+        if arg != (ARG | ((prefix + 5) << 8) | (prefix << 16)) { break }
+        if offset != 0 {
+            if prefix + 5 >= ((first >> 8) & 255) { break }
+            b.code[prefix] = arg
+        }
+        prefix += 1
+    }
+    if offset != 0 && prefix != 0 { b.code[prefix] = first }
+    prefix
+}
+
 @inline(never)
 priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     let info = rt.funcs[number]
@@ -483,9 +502,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     if move again is .Some(undo) { js.parse.forget(mut rt.units[info.unit].tree, move undo) }
     if ast.simple_params && !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Arrow | .Method) {
         rt.funcs[number].leaf = numeric_leaf(b.code, b.values, b.const_base)
-        let prefix: u32 = 0
-        while prefix < 8 && prefix < b.code.len() &&
-            b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
+        let prefix = argument_prefix(mut b)
         rt.funcs[number].prefix = prefix.to_u8()
         if rt.funcs[number].leaf == 0 {
             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
