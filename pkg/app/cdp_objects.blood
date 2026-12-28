@@ -362,11 +362,13 @@ priv fn from_json(mut rt: js.Runtime, v: std.json.Value) -> js.Value {
 }
 
 /// A `Runtime.CallArgument`. Objects were looked up before the heap was opened.
-priv enum Arg { Plain(std.json.Value), Odd(str), Held(js.Root), Missing }
+priv enum Arg { Plain(std.json.Value), Odd(str), Held(js.Root), Missing, NoShadowRoots }
 
 priv fn arg_value(mut rt: js.Runtime, a: Arg) -> js.Value {
     match a {
         .Missing => js.UNDEFINED
+        // Read inside the selected heap on each call, even for cached functions.
+        .NoShadowRoots => if rt.host.doc.shadows == 0 { js.TRUE } else { js.FALSE }
         .Held(r) => rt.rooted(r)
         .Plain(v) => from_json(mut rt, v)
         .Odd(s) => match s {

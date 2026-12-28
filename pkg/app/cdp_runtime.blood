@@ -459,7 +459,9 @@ priv fn call_function(mut c: Cdp, mut p: web.Page, session: u32, id: i64, v: std
                 if r.ctx != ctx { fail cdp_fail("Argument should belong to the same JavaScript world as target object") }
                 args.push(.Held(r.root))
             } else if j_has(a, "unserializableValue") { args.push(.Odd(j_str(a, "unserializableValue"))) }
-            else if a.get_view("value") is .Some(x) { args.push(.Plain(x.to_owned())) } else { args.push(.Missing) }
+            else if a.get_view("value") is .Some(x) { args.push(.Plain(x.to_owned())) }
+            else if j_bool(a, "bloodNoShadowRoots", false) { args.push(.NoShadowRoots) }
+            else { args.push(.Missing) }
         }
     }
     let how = give_of(c, v, ctx)
