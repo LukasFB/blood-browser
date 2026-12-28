@@ -25,6 +25,49 @@ test "small gaps after a large free run do not keep large lists growing the heap
     }
 }
 
+test "a large provisional live set is revisited only outside the suspended callback" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let keep = rt.new_array([Value.int(73)])
+    let root = rt.root(keep)
+    rt.collect()
+    let prior = rt.live_bytes
+    for _i in 0..2 { let _ = rt.new_array_sized(700000) }
+    rt.no_gc += 1
+    let before = enter(mut rt)
+    rt.collect_young()
+    let count = rt.gc_count
+    assert rt.live_bytes > prior + LEFTOVER && !rt.out_of_memory
+    rt.safepoint()
+    assert rt.gc_count == count
+    leave(mut rt, before)
+    rt.no_gc -= 1
+    rt.safepoint()
+    assert rt.gc_count == count + 1 && rt.live_bytes < prior + 1_000_000
+    rt.safepoint()
+    assert rt.gc_count == count + 1 && rt.get(keep, Key.index(0))? == Value.int(73)
+    rt.unroot(root)
+}
+
+test "a small callback reusing a big free run needs no exit collection" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    for _i in 0..4 { let _ = rt.new_array_sized(800000) }
+    rt.collect()
+    let count = rt.gc_count
+    let size = rt.heap.len()
+    rt.no_gc += 1
+    let entry = enter(mut rt)
+    let held = rt.new_array_sized(16384)
+    for _i in 0..4 { let _ = rt.new_list(500) }
+    last_chance(mut rt, held)
+    assert rt.gc_count == count && rt.heap.len() == size
+    assert rt.array_len(held.ix()) == 16384
+    leave(mut rt, entry)
+    rt.no_gc -= 1
+    rt.collect()
+}
+
 test "reusing a large run still counts the live list against the heap limit" {
     let rt = Runtime.new()?
     defer rt.close()
@@ -39,6 +82,24 @@ test "reusing a large run still counts the live list against the heap limit" {
     let list = rt.new_list(40000)
     let _ = rt.root(Value.cell(list))
     assert (try rt.poll()).is_err() && rt.terminated
+}
+
+test "a second young sweep does not cancel a pending full sweep" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.collect()
+    let prior = rt.live_bytes
+    for _i in 0..2 { let _ = rt.new_array_sized(700000) }
+    rt.no_gc += 1
+    let before = enter(mut rt)
+    rt.collect_young()
+    rt.collect_young()
+    let count = rt.gc_count
+    assert rt.live_bytes > prior + LEFTOVER && !rt.out_of_memory
+    leave(mut rt, before)
+    rt.no_gc -= 1
+    rt.safepoint()
+    assert rt.gc_count == count + 1 && rt.live_bytes < prior + 1_000_000
 }
 
 test "reusing a trimmed array and its remainder is not billed a second time" {
