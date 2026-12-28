@@ -822,7 +822,13 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     else { rt.heap[at] = rt.stack[dst].bits }
                     continue
                 }
-                let slot = if o.is_object() && rt.sites[c].holder != 0 &&
+                // An own spill follows the receiver's current list. Leave the
+                // common inline hit above independent of the extra load.
+                let slot = if o.is_object() && rt.sites[c].slots[0] & OVERFLOW_OFFSET != 0 &&
+                    rt.sites[c].watched & 1 == 0 && rt.sites[c].shapes[0] == rt.heap[o.ix()].to_u32() {
+                    let list = (rt.heap[o.ix() + 1] >> 32).to_u32()
+                    list + (rt.sites[c].slots[0] & ~OVERFLOW_OFFSET)
+                } else if o.is_object() && rt.sites[c].holder != 0 &&
                     rt.sites[c].inherited == rt.heap[o.ix()].to_u32() && rt.sites[c].epoch == rt.epoch {
                     if rt.sites[c].slot >= ACCESS_SLOT { NIL } else if op == GET { rt.sites[c].holder } else { 0 }
                 } else if rt.sites[c].watched == SHARED_GETTER && o.is_object() {
