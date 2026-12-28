@@ -996,7 +996,10 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
                 b.patch(k)
             }
         }
-        .Seq => { for x in u.tree.list(n.a) { expr(mut b, u, x, dst) } }
+        .Seq => {
+            let last = sequence_tail(mut b, u, n.a, dst)
+            expr(mut b, u, last, dst)
+        }
         .Function | .Arrow => b.emit(CLOSURE, dst, b.first + n.a, 0)
         .Class => compile_class(mut b, u, n.a, dst, NIL)
         .SuperCall => {
@@ -1883,6 +1886,11 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
     b.depth += 1
     defer { b.depth -= 1 }
     match n.op {
+        .Seq => {
+            let last = sequence_tail(mut b, u, n.a, tmp)
+            branch(mut b, u, last, tmp, when, mut to)
+            return
+        }
         .Paren => { branch(mut b, u, n.a, tmp, when, mut to); return }
         .Unary if op & 7 == 2 => { branch(mut b, u, n.a, tmp, !when, mut to); return }
         .And | .Or if b.depth > 128 && left_spine(u, id, true).len() > 64 => {}
@@ -1965,11 +1973,6 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
             for j in other { b.patch(j) }
             effect(mut b, u, n.c)
             b.patch(end)
-        }
-        .Assign if u.tree.nodes[n.a].op is .Ident => {
-            let r = mutable_local(b, u, u.tree.nodes[n.a])
-            if r != NIL && into_local(mut b, u, n.b, r) { infer_binding_name(mut b, u, n.a, n.b, r) }
-            else { expr(mut b, u, id, 0) }
         }
         _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, 0) } }
     }
@@ -2112,10 +2115,48 @@ priv fn mutable_local(b: Builder, u: Unit, arg: js.ast.Node) -> u32 {
     NIL
 }
 
+/// Only the last comma operand supplies a value or a branch. Keep the
+/// caller's scratch slot for other effects: register zero may be live.
+priv fn sequence_tail(mut b: Builder, u: Unit, list: u32, tmp: u32) -> u32 {
+    let ids = u.tree.list(list)
+    let saved = b.next
+    let last = ids.len() - 1
+    for i in 0..last {
+        let n = u.tree.nodes[ids[i]]
+        if n.op is .Assign && b.depth < 383 && u.tree.nodes[n.a].op is .Member &&
+            local_read(b, u, u.tree.nodes[u.tree.nodes[n.a].a]) != NIL {
+            b.depth += 1
+            let done = discarded(mut b, u, ids[i])
+            b.depth -= 1
+            if done {
+                // Reserve the old receiver slot when the value is also a local.
+                if b.next == saved { let _ = b.reg() }
+                b.call_positions.push((b.here(), n.pos))
+                b.next = saved
+                continue
+            }
+        }
+        if (n.op is .Assign | .AssignOp | .Update) && u.tree.nodes[n.a].op is .Ident && discarded(mut b, u, ids[i]) {
+            b.next = saved
+        } else { expr(mut b, u, ids[i], tmp) }
+    }
+    ids[last]
+}
+
 /// Expression statements in a function need not set script completion.
 /// No early clobber: BIN writes only after both inputs and coercions.
 priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
     let n = u.tree.nodes[id]
+    if n.op is .Assign && u.tree.nodes[n.a].op is .Ident {
+        let r = mutable_local(b, u, u.tree.nodes[n.a])
+        if r == NIL { return false }
+        // A self move emits nothing. Recording its source position would
+        // give the preceding call two locations for the same return PC.
+        if local_read(b, u, u.tree.nodes[n.b]) == r { return true }
+        if !into_local(mut b, u, n.b, r) { return false }
+        infer_binding_name(mut b, u, n.a, n.b, r)
+        return true
+    }
     if n.op is .AssignOp | .Update {
         let r = mutable_local(b, u, u.tree.nodes[n.a])
         if r == NIL { return false }

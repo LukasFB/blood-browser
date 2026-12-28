@@ -1,0 +1,29 @@
+namespace js
+
+test "comma tails preserve live operands, abrupt completions and local updates" {
+    verify_script("let f=x=>100+((()=>99)(),x);f(7)", "107")?
+    verify_script("let f=x=>100+((x+=1,(()=>99)(),x!==null)?x:0);f(6)", "107")?
+    verify_script("var i=0;while ((i++,i<3)) i*10", "20")?
+    verify_script("function f(x){try{if((x=x.a,x===null))return 0}catch(e){return x.b}}f({get a(){throw 1},b:8})", "8")?
+    verify_script("function f(a){if((a+=Math.max(a=7,1),a===9))return a}f(2)", "9")?
+    verify_script("function f(a){let arg=arguments;let o={get x(){arg[0]=7;return 1}};if((a++,a===o.x))return a}f(0)", "7")?
+    verify_script("function f(a){if((a++,a===eval('a=7;1')))return a}f(0)", "7")?
+    verify_script("function f(a){return (a=function(){},a.name)}f()", "a")?
+}
+
+test "comma field stores keep the receiver and setter order" {
+    verify_script("function f(o,p){return 100+(o.a=p.a,o.b=p,o.a+o.b.a)}f({},{a:4})", "108")?
+    verify_script("function f(o){return o.me=o,o.me===o}f({})", "true")?
+    verify_script("let s='';function f(o,p){try{return o.x=p.x,o.y=p.y,o}catch(e){return s+e}}f(Object.create({set x(v){s+=v;throw 'E'}}),{get x(){s+='G';return 2},get y(){s+='Y'}})", "G2E")?
+    verify_script("function f(o,p){let first=o;return o.x=(o=p,4),o.y=7,first.x+o.y}f({},{})", "11")?
+    verify_script("function f(o){let first=o,a=arguments;let p={get x(){a[0]={};return 8}};return o.x=p.x,o.y=9,first.x+o.y}f({})", "17")?
+    verify_script("function f(o){let old=o;return o.x=eval('o={};4'),o.y=7,old.x+o.y}f({})", "11")?
+    verify_script("function f(o){try{return o.a=x,o}catch(e){return e.name+o.a}let x}f({a:5})", "ReferenceError5")?
+    verify_script("function* f(o){return o.x=yield 5,o.y=6,o}let it=f({});it.next();it.next(7).value.x", "7")?
+    verify_script("function f(o,p){if((o.x=p,o.y=p.x,o.y))return o.y}f({},{x:3})", "3")?
+    verify_script("function f(o,p){return o.x=p.x,o.y=p.x,o.y}let p={x:1},o={set x(v){p.x=v+1}};f(o,p)", "2")?
+}
+
+test "discarding a local self assignment keeps the preceding call in error messages" {
+    verify_script("function f(bad,x){return bad(),x=x,0}try{f(0,1)}catch(e){e.message}", "bad is not a function")?
+}
