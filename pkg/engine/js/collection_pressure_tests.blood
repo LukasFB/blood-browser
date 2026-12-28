@@ -1,5 +1,182 @@
 namespace js
 
+test "fragmented array tails still trigger collection when live storage stays small" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.collect()
+    let before = rt.gc_count
+    let size = rt.heap.len()
+    // A dense list needs 1026 words. Truncation returns 1024, then the
+    // next growth returns two more. A sweep can join the two holes.
+    let script = "let a = []; for (let i=0; i<1800; ++i) { a[1024] = i; a.length = 0 } a.length"
+    assert rt.eval_script(script, "truncate")? == Value.int(0)
+    rt.safepoint()
+    assert rt.gc_count > before && rt.heap.len() < size + 1500000
+    assert !rt.out_of_memory
+}
+
+test "unused refill space does not reject a small list under a tight heap budget" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(1000000)
+    rt.collect()
+    rt.set_heap_limit(rt.live_bytes + 65536)
+    let _ = rt.new_list(500)
+    rt.poll()?
+    let _ = rt.new_list(9000)
+    assert (try rt.poll()).is_err() && rt.terminated
+}
+
+test "extending the last free run keeps its contiguous prefix" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(1000000)
+    rt.collect()
+    let size = rt.heap.len()
+    let a = rt.new_list(500)
+    rt.list_set(a, 499, Value.int(7))
+    let _ = rt.new_list(1010000)
+    assert rt.heap.len() > size && rt.heap.len() <= size + REGION.to_u64()
+    assert rt.list_get(a, 499) == Value.int(7)
+}
+
+test "shortening an array after collection returns the old tail once" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let held = rt.new_array_sized(200000)
+    let _ = rt.root(held)
+    rt.collect()
+    let before = rt.live_bytes
+    let _ = rt.new_list(500)
+    assert rt.set_length(held.ix(), 2)
+    assert rt.live_bytes + rt.debt < before - 1_500_000
+    rt.set_heap_limit(before)
+    let _ = rt.new_list(180000)
+    rt.poll()?
+    rt.collect()
+    assert rt.array_len(held.ix()) == 2 && !rt.out_of_memory
+}
+
+test "a rooted array in a swept run stays subject to a lowered heap limit" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(500000)
+    rt.collect()
+    let size = rt.heap.len()
+    rt.set_heap_limit(rt.live_bytes + 1_000_000)
+    let held = rt.new_array_sized(200000)
+    let _ = rt.root(held)
+    assert rt.heap.len() == size
+    rt.safepoint()
+    assert (try rt.poll()).is_err() && rt.out_of_memory
+    assert rt.array_len(held.ix()) == 200000
+}
+
+test "a small refill leaves the neighboring remainder available to a large list" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(1000000)
+    rt.collect()
+    let size = rt.heap.len()
+    let a = rt.new_list(500)
+    rt.list_set(a, 499, Value.int(7))
+    let b = rt.new_list(990000)
+    rt.list_set(b, 989999, Value.int(11))
+    assert rt.heap.len() == size
+    assert rt.list_get(a, 499) == Value.int(7) && rt.list_get(b, 989999) == Value.int(11)
+}
+
+test "returning the same storage repeatedly does not exhaust the budget" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(600000)
+    rt.collect()
+    let baseline = rt.live_bytes + rt.debt
+    let before = rt.gc_count
+    rt.set_heap_limit(baseline + 4_100_000)
+    for i in 0..5 {
+        let list = rt.new_list(500000)
+        assert rt.live_bytes + rt.debt >= baseline + 4_000_000
+        rt.poll()?
+        rt.retire(list, list + rt.list_cap(list) + 1)
+        assert rt.live_bytes + rt.debt == baseline
+        rt.safepoint()
+        assert rt.gc_count == before
+    }
+    rt.poll()?
+}
+
+test "reusing a swept run can trigger a collection without growing the heap" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    // Leave room for several large arrays, then release all of them at once.
+    for i in 0..4 { let _ = rt.new_array_sized(800000) }
+    rt.collect()
+    let size = rt.heap.len()
+    let before = rt.gc_count
+    let live = rt.live_bytes
+    let _ = rt.new_array_sized(800000)
+    rt.safepoint()
+    assert rt.heap.len() == size && rt.gc_count == before + 1
+    assert rt.live_bytes == live && !rt.out_of_memory
+    rt.safepoint()
+    assert rt.gc_count == before + 1
+}
+
+test "a small allocation does not exhaust the collection allowance through an unused tail" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(1000000)
+    rt.collect()
+    let before = rt.gc_count
+    for i in 0..4 { let _ = rt.new_list(500) }
+    rt.safepoint()
+    assert rt.gc_count == before && !rt.out_of_memory
+}
+
+test "large linked metadata stays charged without delaying collection of disposable values" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    // Model many linked programs without parsing a large source in the test.
+    let linked: u64 = 64 * 1024 * 1024
+    charge_syntax(mut rt, linked)
+    let held = rt.new_array_sized(1048576)
+    let _ = rt.root(held)
+    rt.collect()
+    let live = rt.live_bytes
+    let before = rt.gc_count
+    assert live >= linked && rt.metadata_bytes >= linked
+    // Twenty MiB can stay alongside the rooted array. Another twelve must trigger a collection.
+    for i in 0..5 { let _ = rt.new_array_sized(524288) }
+    rt.safepoint()
+    assert rt.gc_count == before
+    for i in 0..3 { let _ = rt.new_array_sized(524288) }
+    rt.safepoint()
+    assert rt.gc_count == before + 1
+    assert rt.array_len(held.ix()) == 1048576 && rt.live_bytes == live && !rt.out_of_memory
+    rt.set_heap_limit(linked - 1)
+    rt.collect()
+    assert rt.out_of_memory
+}
+
+test "a young collection preserves a full collection requested by linked syntax" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.collect()
+    rt.no_gc += 1
+    let outer = enter(mut rt)
+    charge_syntax(mut rt, SYNTAX_KEPT + 1)
+    assert rt.full_due
+    rt.collect_young()
+    leave(mut rt, outer)
+    rt.no_gc -= 1
+    let before = rt.gc_count
+    rt.safepoint()
+    assert rt.gc_count == before + 1 && !rt.full_due
+    rt.safepoint()
+    assert rt.gc_count == before + 1
+}
+
 test "a suspended native can pin old garbage, but cannot poison later tasks after a full collection" {
     let rt = Runtime.new()?
     defer rt.close()
