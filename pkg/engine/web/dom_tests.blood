@@ -109,6 +109,21 @@ test "DOM: removed siblings keep watches across re-registration and delivery" {
         """, "cBODY,aB|cBODY,aB,cBODY,aI,cSECTION,aB|cSECTION|aB")?
 }
 
+test "DOM: expired watches do not widen scans on a later subtree" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<p id=a><i></i></p><div id=b><i></i><i></i></div>")
+    let _ = rt.eval_script("""
+        const o = new MutationObserver(() => {}), opts = {childList: true, subtree: true};
+        o.observe(a, opts); o.observe(b, opts); a.firstChild.remove();
+        """, "test.js")?
+    rt.run_jobs()?
+    let _ = rt.eval_script("b.firstChild.remove(); b.firstChild.remove()", "test.js")?
+    let b = rt.host.doc.find(rt.host.doc.root, base.atom.DIV)
+    assert rt.host.dom.watched.len() == 4
+    assert watch_limit(rt.host.dom, b) == 2
+}
+
 test "DOM: text in UTF-16 units" {
     verify_page("", "let t = doc.createTextNode('a\u{1F600}bc'); t.deleteData(3, 1); t.insertData(1, 'x'); t.length + t.data + t.substringData(4, 9)", "5ax\u{1F600}cc")?
     verify_page("<p>abc</p>", "let t = doc.querySelector('p').firstChild; let r = t.splitText(1); doc.querySelector('p').normalize(); t.data + r.data + doc.querySelector('p').childNodes.length", "abcbc1")?

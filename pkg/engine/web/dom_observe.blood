@@ -72,7 +72,6 @@ pub fn MutationObserver_observe(mut rt: js.Runtime, this: Handle, target: base.N
     }
     rt.host.dom.watched.push(move w)
     rt.host.dom.watch_prefix = rt.host.dom.watched.len()
-    rt.host.dom.transient_floor = std.u32.MAX
     rt.host.doc.nodes[target.ix].flags |= dom.F_WATCHED
     if rt.host.slots.mutation_observer.at[this.ix].root is .None {
         let o = wrap_mutation_observer(mut rt, this)
@@ -219,6 +218,11 @@ priv fn transient_watches(mut rt: js.Runtime, n: base.NodeId, parent: base.NodeI
     rt.host.doc.nodes[n.ix].flags |= dom.F_WATCHED
     // They end with the next microtask, whether or not anything is recorded.
     for w in made { if !rt.host.dom.notify.contains(w.observer) { rt.host.dom.notify.push(w.observer) } }
+    // A retain may have emptied the transient suffix and shortened the prefix.
+    if rt.host.dom.watched.len() <= rt.host.dom.watch_prefix {
+        rt.host.dom.watch_prefix = rt.host.dom.watched.len()
+        rt.host.dom.transient_floor = std.u32.MAX
+    }
     if n.ix < rt.host.dom.transient_floor { rt.host.dom.transient_floor = n.ix }
     rt.host.dom.watched.append_move(move made)
     queue_notify(mut rt)
