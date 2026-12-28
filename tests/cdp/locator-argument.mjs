@@ -7,6 +7,8 @@ const browser = await chromium.launch({ executablePath: path.resolve(process.arg
 try {
   const page = await browser.newPage();
   const cdp = await page.context().newCDPSession(page);
+  const root = await browser.newBrowserCDPSession();
+  assert.equal((await root.send('Browser.getVersion')).locatorActions, 1);
   const contexts = new Map();
   cdp.on('Runtime.executionContextCreated', ({ context }) => {
     if (context.auxData.isDefault) contexts.set(context.auxData.frameId, context.id);
@@ -92,7 +94,112 @@ try {
     ['save', { visible: true, enabled: true, editable: false, checked: null }],
     ['label', { visible: true, enabled: false, editable: false, checked: true }],
   ]);
+  await page.setContent(`<label for="menu"><span id="name">Pick</span></label>
+    <select id="menu"><option>A</option><option disabled>B</option>
+      <optgroup disabled><option>C</option></optgroup><option aria-disabled="TRUE">D</option></select>
+    <label for="field"><b id="user">User</b></label><input id="field">
+    <label for="upload"><i id="file">File</i></label><input type="file" id="upload">`);
+  const controls = () => call(main, [{ kind: 'css', value: 'label > *' }], `function({ elements, controls, states }) {
+    return elements.map((el, i) => [el.id, controls[i].id, states[i].disabledOptions || []]);
+  }`, { withState: true });
+  assert.deepEqual((await controls()).result.value, [
+    ['name', 'menu', [1, 2, 3]], ['user', 'field', []], ['file', 'upload', []],
+  ]);
+  await page.evaluate(() => {
+    document.querySelector('optgroup').disabled = false;
+    document.querySelector('#user').parentElement.htmlFor = 'upload';
+  });
+  assert.deepEqual((await controls()).result.value, [
+    ['name', 'menu', [1, 3]], ['user', 'upload', []], ['file', 'upload', []],
+  ]);
+  await checkCustom(page, cdp, main, call);
   await page.goto('data:text/html,<button>New page</button>');
   await assert.rejects(select({ executionContextId: main }), /context/);
   console.log('Locator arguments, frames, worlds, mutations and navigation passed');
 } finally { await browser.close(); }
+
+async function checkCustom(page, cdp, main, call) {
+  await page.setContent(`<section><button id="one">Save</button></section>
+    <section><button id="two"><span id="text">Save</span></button></section>
+    <label for="f">Old</label><input id="f"><iframe srcdoc="<button>Child</button>"></iframe>`);
+  await page.evaluate(() => {
+    globalThis.calls = 0;
+    globalThis.pick = (name, root, value) => {
+      globalThis.calls++;
+      if (name === 'fail') throw Error('engine error');
+      if (name === 'bad') return root.querySelectorAll(value);
+      if (name === 'text') return [root.querySelector(value).firstChild];
+      if (name === 'removed') return [document.createElement('button')];
+      if (name === 'foreign') return [document.querySelector('iframe').contentDocument.body];
+      if (name === 'repeat') return [root.querySelector(value), root.querySelector(value)];
+      if (name === 'change') {
+        root.querySelector('label').textContent = 'New';
+        root.querySelector('input').setAttribute('data-added', 'ok');
+        return [root];
+      }
+      if (name !== 'css') throw Error(name);
+      return [...root.querySelectorAll(value)];
+    };
+  });
+  const pick = (value, engine = 'css') => ({ kind: 'engine', engine, value });
+  const css = value => ({ kind: 'css', value });
+  const request = (steps, extra = {}) => call(main, steps, 'x => x', { queryAll: 'pick', ...extra });
+  const read = async (steps, operation = 'allAttributes', arg = operation === 'allAttributes' ? 'id' : undefined) => {
+    const r = await request(steps, { operation, arg });
+    assert.equal(r.exceptionDetails, undefined, JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+  };
+  const buttons = [pick('button')];
+  assert.deepEqual(await cdp.send('Blood.locate', {
+    steps: buttons, operation: 'count', queryAll: 'pick',
+  }), { unsupported: true });
+  assert.deepEqual(await cdp.send('Blood.locate', { steps: buttons, operation: 'count' }), { unsupported: true });
+  assert.equal((await call(main, buttons)).result.value, 'unsupported');
+  assert.ok((await request([...buttons, css('[')])).exceptionDetails);
+  assert.equal(await page.evaluate(() => calls), 0);
+  const mixed = [...buttons, { kind: 'text', value: 'Save', exact: true }];
+  assert.deepEqual(await read(mixed), { value: ['one', 'text'] });
+  assert.equal(await page.evaluate(() => calls), 1);
+  assert.equal((await read(mixed, 'textContent')).count, 2);
+  assert.deepEqual(await read([css('section'), pick('button')]), { value: ['one', 'two'] });
+  assert.deepEqual(await read([css('section'), { kind: 'filter', has: [pick('#two')] }], 'count'), { value: 1 });
+  assert.deepEqual(await read([pick('button', 'repeat')]), { value: ['one'] });
+  assert.deepEqual(await read([pick('#one')], 'accessibleName'), { value: 'Save' });
+  assert.deepEqual(await read([pick('button')], 'allTexts'), { value: ['Save', 'Save'] });
+  assert.deepEqual(await read([pick('button'), { kind: 'nth', index: 5 }], 'role'), { missing: true });
+  const changed = [css('body'), { kind: 'filter', hasText: 'Old' }, pick('', 'change'),
+    { kind: 'filter', hasText: 'New' }, { kind: 'label', value: 'New' }];
+  assert.deepEqual(await read(changed), { value: ['f'] });
+  await page.evaluate(() => document.getElementById('f').removeAttribute('data-added'));
+  assert.deepEqual(await read([css('body'), pick('', 'change'),
+    { kind: 'attr', attribute: 'data-added', value: 'ok' }]), { value: ['f'] });
+  for (const kind of ['bad', 'text', 'removed', 'foreign', 'fail']) {
+    const reply = await request([pick('button', kind)]);
+    assert.ok(reply.exceptionDetails, kind);
+    if (kind === 'fail') assert.match(reply.exceptionDetails.exception.description, /engine error/);
+  }
+  assert.ok((await request(buttons, { operation: 'count', withState: true })).exceptionDetails);
+  assert.deepEqual((await call(main, buttons, 'x => x.elements.map((n, i) => [n.id, x.states[i].enabled])',
+    { queryAll: 'pick', withState: true })).result.value, [['one', true], ['two', true]]);
+  // A later candidate can change an earlier one. Each condition in the
+  // filter must finish across all scopes before the next condition starts.
+  await page.setContent(`<section id="a" hidden><button id="first">Save</button></section>
+    <section id="b"><button id="second">Save</button></section>`);
+  await page.evaluate(() => {
+    globalThis.trace = [];
+    globalThis.pick = (name, root) => {
+      trace.push(name + root.id);
+      if (name === 'include') {
+        if (root.id === 'a') document.querySelector('#second').textContent = 'Other';
+        return [root];
+      }
+      if (root.id === 'b') document.querySelector('#a').hidden = false;
+      return [];
+    };
+  });
+  const stages = { kind: 'filter', visible: true, hasNot: [pick('', 'exclude')],
+    has: [pick('', 'include')], hasText: 'Save' };
+  assert.deepEqual(await read([css('section'), stages, { kind: 'nth', index: 0 },
+    { kind: 'role', role: 'button' }]), { value: ['first'] });
+  assert.deepEqual(await page.evaluate(() => trace), ['includea', 'includeb', 'excludea', 'excludeb']);
+}

@@ -20,17 +20,17 @@ priv fn locator_visit(mut w: LocatorWork, count: u64) fails { LocatorError } {
     w.left -= count
 }
 
-priv fn locator_query(mut rt: js.Runtime, steps: std.json.Value, info: bool) -> LocatorResult fails { LocatorError } {
-    let plan = LocatorPlan {}
+priv fn locator_query(mut rt: js.Runtime, steps: std.json.Value, info: bool, query_all: str) -> LocatorResult fails { LocatorError } {
+    let plan = LocatorPlan { query_all: base.own(query_all), labels: info, layout: info }
     let chain = locator_chain(mut rt, mut plan, steps, 0)?
     let deadline = std.perf.now_ns() + 5_000_000_000
     if rt.deadline_ns != 0 && rt.deadline_ns < deadline { deadline = rt.deadline_ns }
     let work = LocatorWork { deadline }
     for i in 0..plan.slots { work.slots.push(LocatorSlot {}) }
-    if plan.layout || info { rt.host.ensure_layout() }
-    let labels = if plan.labels || info { locator_labels(rt) } else { AxLabels {} }
+    if plan.layout { rt.host.ensure_layout() }
+    let labels = if plan.labels { locator_labels(rt) } else { AxLabels {} }
     let root = rt.host.doc.root
-    let nodes = locator_run(mut rt, plan, chain, labels, root, mut work)?
+    let nodes = locator_run(mut rt, plan, chain, mut labels, root, mut work)?
     let LocatorWork { text, .. } = move work
     LocatorResult { nodes: move nodes, labels: move labels, index: move text }
 }
@@ -135,16 +135,16 @@ priv fn locator_find(mut rt: js.Runtime, labels: AxLabels, scope: base.NodeId, s
     out
 }
 
-priv fn locator_filter(mut rt: js.Runtime, plan: LocatorPlan, step: LocatorStep, labels: AxLabels, n: base.NodeId, mut work: LocatorWork) -> bool fails { LocatorError } {
+priv fn locator_filter(mut rt: js.Runtime, plan: LocatorPlan, step: LocatorStep, mut labels: AxLabels, n: base.NodeId, mut work: LocatorWork) -> bool fails { LocatorError } {
     if step.visible is .Some(yes) && locator_visible(mut rt, n) != yes { return false }
     if step.pattern is .Some(pat) && !locator_has_text(rt.host, n, pat, mut work.text)? { return false }
     if step.second is .Some(pat) && locator_has_text(rt.host, n, pat, mut work.text)? { return false }
-    if step.sub != NONE_IX && locator_run(mut rt, plan, step.sub, labels, n, mut work)?.is_empty() { return false }
-    if step.exclude != NONE_IX && !locator_run(mut rt, plan, step.exclude, labels, n, mut work)?.is_empty() { return false }
+    if step.sub != NONE_IX && locator_run(mut rt, plan, step.sub, mut labels, n, mut work)?.is_empty() { return false }
+    if step.exclude != NONE_IX && !locator_run(mut rt, plan, step.exclude, mut labels, n, mut work)?.is_empty() { return false }
     true
 }
 
-priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, labels: AxLabels, root: base.NodeId, mut work: LocatorWork) -> Vec<base.NodeId> fails { LocatorError } {
+priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, mut labels: AxLabels, root: base.NodeId, mut work: LocatorWork) -> Vec<base.NodeId> fails { LocatorError } {
     let current: Vec<base.NodeId> = [root]
     for step in plan.chains[chain] {
         locator_visit(mut work, current.len() + 1)?
@@ -156,7 +156,7 @@ priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, labels: A
                 else { let n = current[i.to_u64()]; current = [n] }
             }
             "and" | "or" => {
-                let other = locator_run(mut rt, plan, step.sub, labels, root, mut work)?
+                let other = locator_run(mut rt, plan, step.sub, mut labels, root, mut work)?
                 if step.kind == "or" {
                     current.append_move(move other)
                     current = locator_order(rt.host.doc, current, mut work)?
@@ -168,7 +168,7 @@ priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, labels: A
             }
             "filter" => {
                 let kept: Vec<base.NodeId> = []
-                for n in current { if locator_filter(mut rt, plan, step, labels, n, mut work)? { kept.push(n) } }
+                for n in current { if locator_filter(mut rt, plan, step, mut labels, n, mut work)? { kept.push(n) } }
                 current = move kept
             }
             _ => {
@@ -176,7 +176,9 @@ priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, labels: A
                 let seen: Set<u32> = Set.new()
                 for n in current {
                     let found = if step.kind == "within" {
-                        locator_run(mut rt, plan, step.sub, labels, n, mut work)?
+                        locator_run(mut rt, plan, step.sub, mut labels, n, mut work)?
+                    } else if step.kind == "engine" {
+                        locator_custom(mut rt, plan, step, n, mut labels, mut work)?
                     } else { locator_find(mut rt, labels, n, step, mut work)? }
                     if current.len() == 1 { next = move found }
                     else { for item in found { if seen.insert(item.ix) { next.push(item) } } }
@@ -184,6 +186,7 @@ priv fn locator_run(mut rt: js.Runtime, plan: LocatorPlan, chain: u32, labels: A
                 current = move next
             }
         }
+        if plan.query_all != "" { current.retain { n => in_document(rt.host.doc, n) } }
     }
     current
 }

@@ -3,7 +3,7 @@
 /// An unknown feature must never silently broaden the match.
 namespace app
 
-priv struct LocatorError { message: str, unsupported: bool = false }
+priv struct LocatorError { message: str, unsupported: bool = false, thrown: Option<js.Value> = .None }
 priv fn locator_invalid(message: str) -> LocatorError { LocatorError { message: base.own(message) } }
 priv fn locator_unsupported() -> LocatorError { LocatorError { message: "Unsupported locator", unsupported: true } }
 
@@ -13,6 +13,7 @@ priv struct LocatorState { key: str, value: str }
 /// execution state lives beyond the operation that requested it.
 priv struct LocatorStep {
     kind: str
+    engine: str = ""
     value: str = ""
     attribute: Option<base.Atom> = .None
     pattern: Option<LocatorPattern> = .None
@@ -27,6 +28,7 @@ priv struct LocatorStep {
     xpath: Option<web.XPathExpression> = .None
 }
 priv struct LocatorPlan {
+    query_all: str = ""
     chains: Vec<Vec<LocatorStep>> = []
     size: u64 = 0
     slots: u64 = 0
@@ -85,6 +87,13 @@ priv fn locator_chain(mut rt: js.Runtime, mut plan: LocatorPlan, steps: std.json
         let step = LocatorStep { kind: kind.clone() }
         if i == 0 && kind is "nth" | "filter" | "and" | "or" { fail locator_invalid("Expected a query before $kind") }
         match kind {
+            "engine" => {
+                if plan.query_all == "" { fail locator_unsupported() }
+                locator_keys(v, ["kind", "engine", "value"])?
+                step.engine = locator_string(v, "engine")?
+                if step.engine == "" { fail locator_invalid("Empty selector engine name") }
+                step.value = locator_string(v, "value")?
+            }
             "role" => {
                 locator_role_step(v, mut step)?
                 if step.pattern.is_some() || step.second.is_some() { plan.labels = true }
@@ -97,7 +106,7 @@ priv fn locator_chain(mut rt: js.Runtime, mut plan: LocatorPlan, steps: std.json
                     if step.value == "" { fail locator_invalid("Missing attribute name") }
                     // Resolve simple attribute names once for the whole query.
                     // The DOM handles case-sensitive names and qualified names.
-                    if !step.value.contains(":") && step.value == lower_ascii(step.value) {
+                    if plan.query_all == "" && !step.value.contains(":") && step.value == lower_ascii(step.value) {
                         step.attribute = .Some(rt.host.doc.atoms.find(step.value) ?? base.NO_ATOM)
                     }
                 } else { locator_keys(v, ["kind", "value", "exact"])? }
@@ -123,11 +132,25 @@ priv fn locator_chain(mut rt: js.Runtime, mut plan: LocatorPlan, steps: std.json
             }
             "filter" => {
                 locator_keys(v, ["kind", "hasText", "hasNotText", "has", "hasNot", "visible"])?
+                // A custom engine can change any candidate. Run each nested
+                // query across the entire set before starting the next one.
                 if v.get_view("hasText") is .Some(x) && !(x.as_str() is .Some("")) { step.pattern = .Some(locator_pattern(x, false, "text")?) }
                 if v.get_view("hasNotText") is .Some(x) && !(x.as_str() is .Some("")) { step.second = .Some(locator_pattern(x, false, "text")?) }
-                if v.get_view("visible").is_some() { step.visible = .Some(locator_bool(v, "visible")?); plan.layout = true }
-                if v.get_view("has") is .Some(x) { step.sub = locator_chain(mut rt, mut plan, x, depth + 1)? }
-                if v.get_view("hasNot") is .Some(x) { step.exclude = locator_chain(mut rt, mut plan, x, depth + 1)? }
+                if step.pattern.is_some() || step.second.is_some() { chain.push(move step) }
+                if v.get_view("has") is .Some(x) {
+                    let sub = locator_chain(mut rt, mut plan, x, depth + 1)?
+                    chain.push(LocatorStep { kind: "filter", sub })
+                }
+                if v.get_view("hasNot") is .Some(x) {
+                    let exclude = locator_chain(mut rt, mut plan, x, depth + 1)?
+                    chain.push(LocatorStep { kind: "filter", exclude })
+                }
+                if v.get_view("visible").is_some() {
+                    let visible = locator_bool(v, "visible")?
+                    chain.push(LocatorStep { kind: "filter", visible: .Some(visible) })
+                    plan.layout = true
+                }
+                continue
             }
             "and" | "or" | "within" => {
                 locator_keys(v, ["kind", "steps"])?

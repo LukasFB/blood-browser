@@ -5,6 +5,9 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Cdp } from './cases-protocol.mjs';
+import { cases } from './locator-cases.mjs';
+import { cases as aria } from './locator-aria.mjs';
+import { cases as texts } from './locator-text.mjs';
 
 const RS = '\x1e';
 const count = (name = 'Buy') => ({ steps: [{ kind: 'role', role: 'button', name, exact: true }], operation: 'count' });
@@ -117,6 +120,34 @@ try {
   finish();
   site.close();
 }
+
+// locators.mjs checks Blood.locate against Playwright. Check both other
+// entry points on those same fixtures, including ordering in shadow trees.
+await launch(['--remote-debugging-pipe', '--selector-pipe'], async ({ cdp, locate }) => {
+  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => cdp(method, params, sessionId);
+  let previous, executionContextId, id = 0;
+  for (const { html, label, steps } of [...aria, ...texts, ...cases]) {
+    if (previous !== html) {
+      const expression = 'document.open();document.write(' + JSON.stringify(html) + ');document.close();';
+      assert.equal((await send('Runtime.evaluate', { expression })).exceptionDetails, undefined, label);
+      const { frameTree } = await send('Page.getFrameTree');
+      ({ executionContextId } = await send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'query' }));
+      previous = html;
+    }
+    const request = { executionContextId, steps, operation: 'allAttributes', arg: 'id' };
+    const expected = await send('Blood.locate', request);
+    assert.ok(Array.isArray(expected.value), label);
+    assert.deepEqual(await locate(++id, sessionId, request), expected, label);
+    const reply = await send('Runtime.callFunctionOn', {
+      executionContextId, returnByValue: true, arguments: [{ bloodLocator: { steps } }],
+      functionDeclaration: 'nodes => nodes.map(n => n.getAttribute("id"))',
+    });
+    assert.equal(reply.exceptionDetails, undefined, label);
+    assert.deepEqual(reply.result.value, expected.value, label);
+  }
+});
 
 const flags = ['--remote-debugging-pipe', '--selector-pipe', '--no-startup-window', '--remote-debugging-port=0',
   '--site-per-process', '--enable-features=IsolateSandboxedIframes'];
