@@ -54,6 +54,32 @@ priv fn answer_reload(mut p: Page, html: str) {
     p.host.on_event(.Done { id, bytes: [] })
 }
 
+test "checkpoints and history count allocations since the last collection" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.navigate("https://events.test/reload", "")
+    answer_reload(mut p, "<p>ready</p>")
+    p.wait(.Load, 2000)?
+    p.prepare_checkpoint()
+    p.collect_garbage(0)
+    assert p.loaded().status == 200 && p.checkpoint_ready() && p.can_park()
+
+    // Charge the remaining budget without making the test allocate 64 MiB.
+    let limit: u64 = 64 * 1024 * 1024
+    let used = p.runtimes[0].live_bytes + p.runtimes[0].debt
+    p.runtimes[0].charge(limit - used - 1)
+    assert p.checkpoint_ready() && p.can_park()
+    p.runtimes[0].charge(1)
+    let at_limit = p.checkpoint_blocker()
+    assert p.can_park()
+    p.runtimes[0].charge(1)
+    let over_limit = p.can_park()
+    assert p.checkpoint_blocker() == "heap too large"
+    p.collect_garbage(0)
+    assert p.checkpoint_ready() && p.can_park()
+    assert at_limit == "heap too large" && !over_limit
+}
+
 test "a page that is loaded again goes back to where it was scrolled before it hears load" {
     // What the page does, and where Chrome has it afterwards.
     for v in [("location.reload()","1500"),("history.go(0)","1500"),("location.href = location.href","0"),
