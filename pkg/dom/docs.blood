@@ -126,6 +126,18 @@ pub fn Document.id_shared(d: Document, id: base.Atom) -> bool {
     d.nodes[d.id_heads[id.ix].ix].id_next.is_some()
 }
 
+/// Whether the tree has an element with this id other than the first named match.
+/// The first match may have been found by name alone. Detached trees do not count.
+pub fn Document.has_other_id(d: Document, root: base.NodeId, id: base.Atom, first: base.NodeId) -> bool {
+    if id == base.NO_ATOM || id.ix >= d.id_heads.len() { return false }
+    let at = d.id_heads[id.ix]
+    while at.is_some() {
+        if at != first && d.root_of(at) == root { return true }
+        at = d.nodes[at.ix].id_next
+    }
+    false
+}
+
 priv fn first_by_walk(d: Document, root: base.NodeId, id: base.Atom) -> base.NodeId {
     let at = d.next_in(root, root)
     while at.is_some() {

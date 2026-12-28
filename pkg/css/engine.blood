@@ -27,6 +27,13 @@ pub struct Resolved {
     priv vars: Map<str,Option<str>>
     priv tainted:Set<str> = Set.new()
 }
+
+@inline
+pub fn Resolved.properties(style: Resolved) -> view Fields { style.props }
+
+@inline
+pub fn Resolved.parent_style(style: Resolved) -> u32 { style.parent }
+
 pub struct Engine {
     /// Only the extractors will read these styles: no script, layout or paint may, now or later. See reader.blood.
     pub reader: bool = false
