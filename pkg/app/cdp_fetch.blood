@@ -6,6 +6,8 @@ priv struct FetchState {
     auth: bool = false
     /// `Authorization` by origin, once a client gave credentials.
     known: Map<str, str> = Map.new()
+    /// Only live decisions, independent of the retained Network history.
+    pauses: Map<str, u64> = Map.new()
     next: u64 = 0
 }
 
@@ -14,17 +16,16 @@ priv struct FetchPattern { url: str, kind: str, response: bool }
 priv fn glob(pattern: str, text: str) -> bool { net.route_match(pattern, text) }
 
 /// Send a held request, with credentials when its server is known to want them.
-priv fn go_on(mut c: Cdp, mut p: web.Page, id: net.ReqId, change: Option<net.Request>) {
+priv fn go_on(mut c: Cdp, mut p: web.Page, id: net.ReqId, move change: Option<net.Request>) {
     arm_response(c, mut p, id.raw)
-    let r: Option<net.Request> = change.clone()
     if !c.fetch.known.is_empty() {
-        let now = if r is .Some(x) { x.clone() } else if c.net.reqs.get_view(id.raw) is .Some(rec) { rec.req.clone() } else { return }
+        let now = if change is .Some(x) { x.clone() } else if c.net.reqs.get_view(id.raw) is .Some(rec) { rec.req.clone() } else { return }
         if can_auth(now) && c.fetch.known.lookup(origin_of(now.url)) is .Some(a) {
             put_header(mut now.headers, "Authorization", a)
-            r = .Some(now)
+            change = .Some(move now)
         }
     }
-    let _ = p.host.io.release(id, r)
+    let _ = p.host.io.release(id, move change)
 }
 
 /// Give a held request an answer of our own, as if the network had.
@@ -72,17 +73,24 @@ priv fn auth_wanted(mut c: Cdp, id: net.ReqId, head: net.Head) -> bool {
         let from = r + 7
         realm = base.own(ask[from..ask.find_from("\"", from) ?? ask.len()])
     }
-    let job = rec.job.clone()
-    if job == "" { c.fetch.next += 1; job = "interception-job-${c.fetch.next}.0" }
-    edit(mut c.net.reqs, id.raw, { mut r => r.paused = job.clone(); r.job = job.clone(); r.head = .Some(head.clone()); r.auth_wait = true })
+    let previous = rec.job.clone()
+    let job = begin_pause(mut c, id.raw, previous)
+    edit(mut c.net.reqs, id.raw, { mut r => r.job = job.clone(); r.head = .Some(head.clone()); r.auth_wait = true })
     c.emit_in(home, .Fetch, "Fetch.authRequired", "{\"requestId\":\"$job\",\"request\":$rj,\"frameId\":\"$fid\",\"resourceType\":\"$kind\",\"authChallenge\":{\"source\":\"${if proxy { "Proxy" } else { "Server" }}\",\"origin\":${q(u)},\"scheme\":${q(lower_ascii(ask[..space]))},\"realm\":${q(realm)}}}")
     true
 }
 
+priv fn begin_pause(mut c: Cdp, raw: u64, previous: str = "") -> str {
+    let job = previous.clone()
+    if job == "" { c.fetch.next += 1; job = "interception-job-${c.fetch.next}.0" }
+    c.fetch.pauses.insert(job.clone(), raw)
+    edit(mut c.net.reqs, raw, { mut r => r.paused = job.clone() })
+    job
+}
+
 priv fn find_paused(c: Cdp, job: str) -> u64 fails { CdpError } {
-    let found: Option<u64> = .None
-    if job != "" { c.net.reqs.for_each { k, r => if r.paused == job { found = .Some(k) } } }
-    found ?? fail cdp_params("Invalid InterceptionId.")
+    if c.fetch.pauses.lookup(job) is .Some(raw) && c.net.reqs.get_view(raw) is .Some(r) && r.paused == job { return raw }
+    fail cdp_params("Invalid InterceptionId.")
 }
 
 /// Header names and values may hold nothing that ends a line.
@@ -138,8 +146,6 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
     let raw = find_paused(c, j_str(v, "requestId"))?
     let id = net.ReqId { raw }
     let .Some(rec) = c.net.reqs.get_view(raw) else { fail cdp_params("Invalid InterceptionId.") }
-    let req = rec.req.clone()
-    let head = rec.head.clone()
     if rec.auth_wait != (method == "Fetch.continueWithAuth") { fail cdp_params("Invalid interception stage") }
     let paused = p.host.io.tap.gate.paused.contains(raw)
     let taken = rec.taken
@@ -157,7 +163,21 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
             resume_paused(mut c, mut p, id, v)?
         }
         "Fetch.continueResponse" => fail cdp_params("Expected a response pause")
-        "Fetch.continueRequest" => continue_request(mut c, mut p, id, req, v)?
+        "Fetch.continueRequest" => {
+            // Nothing to rewrite: send the held request. Keep implicit
+            // header normalization and redirect cleanup on the edit path.
+            if !j_has(v, "url") && !j_has(v, "method") && !j_has(v, "headers") && !j_has(v, "postData")
+                && !rec.req.chain.dropped_body && !rec.req.headers.any({ h => implicit_field(h.name) }) {
+                finish_pause(mut c, raw)
+                if j_has(v, "interceptResponse") {
+                    edit(mut c.net.reqs, raw, { mut r => r.intercept = j_bool(v, "interceptResponse", r.intercept) })
+                }
+                go_on(mut c, mut p, id, .None)
+                return .Some("{}")
+            }
+            let req = rec.req.clone()
+            continue_request(mut c, mut p, id, move req, v)?
+        }
         "Fetch.fulfillRequest" => {
             let status = j_num(v, "responseCode", 200.0)
             if !(status >= 100.0 && status <= 999.0) { fail cdp_params("Invalid http status code or phrase") }
@@ -171,6 +191,7 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
             let body = from_base64(j_str(v, "body"))?
             let phrase = j_str(v, "responsePhrase")
             if phrase == "" { phrase = reason(status.to_u16()) }
+            let req = rec.req.clone()
             finish_pause(mut c, raw)
             for i in 0..list.len() {
                 if list[i].name == "set-cookie" && can_auth(req) { p.host.io.send(.PutCookies([(req.url.clone(), list[i].value.clone())])) }
@@ -184,6 +205,8 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
         }
         "Fetch.continueWithAuth" => {
             let a = j_at(v, "authChallengeResponse")
+            let req = rec.req.clone()
+            let head = rec.head.clone()
             finish_pause(mut c, raw)
             let user = j_str(a, "username")
             let password = j_str(a, "password")
@@ -209,8 +232,11 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
     .Some("{}")
 }
 
-priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, old: net.Request, v: std.json.Value) fails { CdpError } {
-    let req = old.clone()
+priv fn implicit_field(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "referer") || std.text.eq_ignore_ascii_case(name, "content-length") || std.text.eq_ignore_ascii_case(name, "cookie")
+}
+
+priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, move req: net.Request, v: std.json.Value) fails { CdpError } {
     if j_has(v, "url") { req.url = j_str(v, "url") }
     if j_has(v, "method") { req.method = j_str(v, "method") }
     if j_has(v, "headers") {
@@ -227,11 +253,11 @@ priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, old: net.Re
     let shown = if j_has(v, "headers") { req.headers.find_index({ h => std.text.eq_ignore_ascii_case(h.name, "cookie") }) } else { Option<u64>.None }
     if shown is .Some(at) { req.cookies = .Some(req.headers[at].value.clone()) }
     // The I/O thread adds these itself; a client only sends back what it was shown.
-    req.headers.retain { h => !std.text.eq_ignore_ascii_case(h.name, "referer") && !std.text.eq_ignore_ascii_case(h.name, "content-length") && !std.text.eq_ignore_ascii_case(h.name, "cookie") }
+    req.headers.retain { h => !implicit_field(h.name) }
     strip_redirect_fields(mut req)
     let kept = req.clone()
+    finish_pause(mut c, id.raw)
     edit(mut c.net.reqs, id.raw, { mut r =>
-        r.paused = ""
         r.req = kept.clone()
         r.intercept = j_bool(v, "interceptResponse", r.intercept)
     })
