@@ -40,6 +40,10 @@ const pdf = await page.pdf({
 });
 ```
 
+## Shadow DOM lookup
+
+An optional `Runtime.callFunctionOn` argument `{ "bloodNoShadowRoots": true }` evaluates to a boolean in the target world just before the call. A true value lets a synchronous selector skip looking for shadow hosts. Discard the hint after a yield or any callback that can attach a shadow root. A false or absent value requires the ordinary traversal, including on earlier builds. The flag is conservative and may stay false after removal. Standard CDP arguments take precedence. No helper is installed in page JavaScript.
+
 ## How it works
 
 ```
