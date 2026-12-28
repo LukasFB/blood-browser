@@ -76,6 +76,20 @@ priv fn focus_and_watch_selection(mut rt: js.Runtime, n: base.NodeId, visible: b
     editor && before != rt.host.dom.selection.moves
 }
 
+/// What has the focus here loses it. For a frame's element, what has it inside comes first. A listener can give the
+/// focus to something else in a document in `between`, but not in the one that asked.
+priv fn focus_lost(mut rt: js.Runtime, between: bool = false) {
+    let at = input_focused(rt.host)
+    if rt.host.view.frames.lookup(at.ix) is .Some(d) && rt.host.html_api.focused.contains(d) && d < rt.host.documents() && !frame_view(rt.host, d).retired {
+        if (try peer_enter(mut rt, d)).ok() is .Some(back) {
+            focus_lost(mut rt, true)
+            peer_leave(mut rt, back)
+        }
+        if between && input_focused(rt.host) != at { return }
+    }
+    input_focus(mut rt, base.NO_NODE)
+}
+
 /// One element of a window has the focus. Documents around this one show the frame it's in as active,
 /// and in the others whatever had it loses it.
 priv fn focus_window(mut rt: js.Runtime) {

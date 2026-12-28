@@ -307,3 +307,13 @@ test "an editor caret chosen on focus can still start a drag" {
     p.close_heap(heap)
     assert p.evaluate("getSelection().toString()")? == "\"ext\""
 }
+
+test "cancelled selectstart keeps an editor caret until the next accepted click" {
+    let p = input_page("<div id=x contenteditable>Text</div>")?
+    defer p.close()
+    let _ = p.evaluate("x.focus();getSelection().collapse(x.firstChild,1);x.addEventListener('selectstart',e=>e.preventDefault(),{once:true})")?
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "1"
+    p.click_at(90.0, 20.0)?
+    assert p.evaluate("getSelection().anchorOffset")? == "4"
+}
