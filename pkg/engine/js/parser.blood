@@ -145,7 +145,7 @@ pub fn parse(source: [u8], goal: js.ast.Goal, move options: Options) -> js.ast.P
 pub fn parse_owned(move source: Vec<u8>, goal: js.ast.Goal, move options: Options) -> js.ast.Program fails { js.ast.SyntaxError } {
     let n = source.len()
     if n > 0x4000_0000 { fail js.ast.SyntaxError { message: "Source is too long", pos: 0 } }
-    for i in 0..js.ast.PADDING { source.push(0) }
+    source.resize_u8(n + js.ast.PADDING, 0)
     let p = new_parser(move source, goal, move options)
     let ok = try {
         program(mut p)?

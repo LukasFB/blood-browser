@@ -123,8 +123,8 @@ priv fn push_char(mut out: Vec<u8>, c: u32) {
 /// Interns text that isn't in the source as it is.
 priv fn intern_text(mut p: Parser, text: [u8]) -> u32 {
     let at = p.extra.len()
-    for c in text { p.extra.push(c) }
-    for i in 0..8 { p.extra.push(0) }
+    p.extra.push_bytes(text)
+    if text.len() < 8 { p.extra.resize_u8(at + 8, 0) }
     let before = p.names.strs.len()
     let id = names_put(mut p.names, p.src, p.extra, IN_EXTRA, at, text.len())
     p.extra.truncate(if id.to_u64() == before { at + text.len() } else { at })
@@ -672,9 +672,9 @@ priv struct TemplatePart {
 priv fn template_part(mut p: Parser, at: u64) -> TemplatePart fails { Bad } {
     let i = at
     let bad_at = NIL
-    // Copied only from the first escape or CR on.
-    let plain = true
-    let from = i
+    // Escapes change the cooked value. Only CR and CRLF change the raw text.
+    let from = at
+    let raw_from = at
     p.buf.clear()
     p.raw.clear()
     loop {
@@ -694,14 +694,15 @@ priv fn template_part(mut p: Parser, at: u64) -> TemplatePart fails { Bad } {
             i += 1
             continue
         }
-        plain = false
         p.buf.push_bytes(p.src[from..i])
-        p.raw.push_bytes(p.src[from..i])
-        if c == '\r' {
-            p.buf.push('\n')
+        if c == '\r' || p.src[i + 1] == '\r' {
+            // A line continuation keeps the backslash in the raw text only.
+            if c == '\r' { p.buf.push('\n') } else { i += 1 }
+            p.raw.push_bytes(p.src[raw_from..i])
             p.raw.push('\n')
             i += if p.src[i + 1] == '\n' { 2 } else { 1 }
             from = i
+            raw_from = i
             continue
         }
         let d = p.src[i + 1]
@@ -717,25 +718,21 @@ priv fn template_part(mut p: Parser, at: u64) -> TemplatePart fails { Bad } {
         }
         if i + e.len > p.end { fail fault(mut p, at.to_u32(), "Unterminated template literal") }
         if e.ch != NOTHING { push_char(mut p.buf, e.ch) }
-        if d == '\r' {
-            p.raw.push('\\')
-            p.raw.push('\n')
-        } else {
-            p.raw.push_bytes(p.src[i..i + e.len])
-        }
         i += e.len
         from = i
     }
     let last = p.src[i] == '`'
     let raw: u32 = 0
     let cooked: u32 = 0
-    if plain {
-        raw = intern_source(mut p, at, i - at)
-        cooked = raw
-    } else {
+    if from != at {
         p.buf.push_bytes(p.src[from..i])
-        p.raw.push_bytes(p.src[from..i])
         cooked = intern_buf(mut p)
+    }
+    if raw_from == at {
+        raw = intern_source(mut p, at, i - at)
+        if from == at { cooked = raw }
+    } else {
+        p.raw.push_bytes(p.src[raw_from..i])
         let r = std.mem.take(mut p.raw)
         raw = intern_text(mut p, r)
         r.clear()

@@ -52,7 +52,7 @@ priv fn hash_long(t: [u8], at: u64, len: u64) -> u64 {
 }
 
 /// The index of the text at `at..at + len` of `src`, or of `extra` when `tag` is IN_EXTRA. The
-/// buffer it's in must have 8 more bytes after it.
+/// buffer must have at least 8 readable bytes starting at `at` for the first word.
 priv fn names_put(mut n: Names, src: [u8], extra: [u8], tag: u32, at: u64, len: u64) -> u32 {
     let t: [u8] = if tag == 0 { src } else { extra }
     let word = std.bytes.load_u64_le(t, at)
