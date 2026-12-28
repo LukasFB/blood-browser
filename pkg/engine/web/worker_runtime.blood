@@ -47,13 +47,14 @@ priv struct WorkerMail {
     channel: str = ""
     origin: str = ""
     before: u64 = 0
+    packed: str = ""
 }
 pub struct Worker { priv ix: u32 = NO_SLOT }
 pub struct SharedWorker { priv port: js.Value = js.NULL }
 pub fn SharedWorker.trace(w: SharedWorker, mut m: Trace) { m.value(w.port) }
 
 priv fn mail_size(mail: WorkerMail) -> u64 {
-    mail.channel.len() + mail.origin.len() + mail.graph.bytes + mail.graph.nodes.len() * 160
+    mail.channel.len() + mail.origin.len() + mail.packed.len() + mail.graph.bytes + mail.graph.nodes.len() * 160
 }
 
 priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
@@ -329,7 +330,13 @@ priv fn receive_worker(mut rt: js.Runtime, id: u32) fails { js.Throw } {
         if mail.origin != doc_location_origin(rt.host.doc) { return }
         let name = mail.channel.clone()
         let origin = mail.origin.clone()
-        let data = wire_decode(mut rt, mut mail.graph)?
+        let data = if mail.packed.is_empty() { wire_decode(mut rt, mut mail.graph)? } else {
+            if rt.host.view.opaque_origin { return }
+            let cells = std.json.decode<Vec<SavedCell>>(mail.packed) ?? return
+            let values = live_cells(mut rt, cells) ?? return
+            if values.is_empty() { return }
+            values[0]
+        }
         broadcast_here(mut rt, data, name, origin, NO_SLOT, mail.before)?
         return
     }
