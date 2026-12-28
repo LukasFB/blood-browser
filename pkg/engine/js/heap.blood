@@ -726,6 +726,8 @@ priv fn sweep(mut rt: Runtime) {
     rt.runs.clear()
     rt.live_chars.clear()
     rt.live_wide.clear()
+    let before = rt.latin.len() + rt.wide.len() * 2
+    let compact = before > 1_048_576 || before > rt.heap_limit / 4
     let at: u32 = 2
     let end = rt.heap.len().to_u32()
     let run: u32 = 0
@@ -735,9 +737,16 @@ priv fn sweep(mut rt: Runtime) {
         let n = cell_words(h)
         if h & HF_MARK != 0 {
             rt.heap[at] = h & ~HF_MARK
-            if (h >> 32).to_u8() == KIND_STRING && h & HF_ROPE == 0 {
-                let e = (rt.heap[at + 1] << 32) | at.to_u64()
-                if h & HF_WIDE != 0 { rt.live_wide.push(e) } else { rt.live_chars.push(e) }
+            if compact && (h >> 32).to_u8() == KIND_STRING && h & HF_ROPE == 0 {
+                // A suspended native pins the entire prefix. Concatenation can
+                // extend a string past it in place, so check the end of the range.
+                let wide = h & HF_WIDE != 0
+                let pinned = if wide { rt.entry.wide } else { rt.entry.latin }
+                let off = rt.heap[at + 1].to_u32().to_u64()
+                if off + h.to_u32().to_u64() > pinned {
+                    let e = (off << 32) | at.to_u64()
+                    if wide { rt.live_wide.push(e) } else { rt.live_chars.push(e) }
+                }
             }
             if run != 0 {
                 rt.retire(run, at)
@@ -756,8 +765,7 @@ priv fn sweep(mut rt: Runtime) {
     }
     if run != 0 { rt.retire(run, end) }
     rt.heap[0] = KIND_LIST.to_u64() << 32
-    let before = rt.latin.len() + rt.wide.len() * 2
-    if before > 1_048_576 || before > rt.heap_limit / 4 { compact_text(mut rt) }
+    if compact { compact_text(mut rt) }
     rt.live_bytes = live * 8 + rt.latin.len() + rt.wide.len() * 2 + rt.buffer_bytes + rt.metadata_bytes
 }
 
