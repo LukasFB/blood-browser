@@ -1,0 +1,12 @@
+namespace js
+
+test "argument prefix crosses a disjoint clear and resets reused locals" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let v = rt.eval_script("'use strict';function f(a,b){var x;if(a)x=b;return x===undefined?7:x}f(1,9)+f(1)+f(0,8)+f()", "prefix")?
+    assert v == Value.int(30)
+    assert rt.funcs[1].prefix == 2
+    verify_script("function f(a,a,b){var t;t=a;return [a,b,t].join(':')}f(1,2,3)+' '+f(4)", "2:3:2 ::")?
+    verify_script("function f(a,b,c,d,e,f,g,h,i){var x;x=a+i;return x+h}f(1,2,3,4,5,6,7,8,9)", "18")?
+    verify_script("function f(a=b,b=2){var x;return a}try{f()}catch(e){e.name}", "ReferenceError")?
+}
