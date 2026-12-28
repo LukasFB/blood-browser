@@ -424,11 +424,16 @@ pub fn Runtime.key(mut rt: Runtime, name: str) -> Key {
     rt.key_of(v)
 }
 
-/// The key for an ASCII name, if this heap has it already. An index has none here.
-pub fn Runtime.find_key(rt: Runtime, b: [u8]) -> Option<Key> {
+/// Match str_hash for a name whose code units are its ASCII bytes.
+fn hash_ascii_name(b: [u8]) -> u32 {
     let h = hash_latin(b)
     h = h ^ (h >> 15)
-    if h == 0 { h = 1 }
+    if h == 0 { 1 } else { h }
+}
+
+/// The key for an ASCII name, if this heap has it already. An index has none here.
+pub fn Runtime.find_key(rt: Runtime, b: [u8]) -> Option<Key> {
+    let h = hash_ascii_name(b)
     let mask = rt.atoms.len() - 1
     let i = h.to_u64() & mask
     while rt.atoms[i] != 0 {

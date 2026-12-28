@@ -442,6 +442,8 @@ priv const LOOP_ENV: u32 = 135
 priv const NATIVE_LOOP: u32 = 136
 priv const NATIVE_MASK: u32 = 139
 priv const NATIVE_ITER: u32 = 137
+priv const CASE_TABLE: u32 = 140
+priv const STRING_CASES: u32 = 141
 priv const SUPER_GET: u32 = 86
 priv const SUPER_SET: u32 = 87
 priv const PRIVATE_KEY: u32 = 88
@@ -1682,6 +1684,51 @@ priv fn finish_target(mut b: Builder) {
     b.loops.truncate(b.loops.len() - 1)
 }
 
+/// Only replace an entire chain of side-effect-free int32 tests. Bound both
+/// the table size and the number of words per case, including sparse ranges.
+priv fn case_range(u: Unit, arms: [u32]) -> (i32, u32) {
+    if arms.len() < 8 { return (0, 0) }
+    let low = std.i32.MAX
+    let high = std.i32.MIN
+    let count: i64 = 0
+    for arm in arms {
+        let id = u.tree.nodes[arm].a
+        if id == NIL { continue }
+        let v = constant_value(u, id)
+        if !v.is_int() { return (0, 0) }
+        low = std.num.min(low, v.as_int())
+        high = std.num.max(high, v.as_int())
+        count += 1
+    }
+    let width = high.to_i64() - low.to_i64() + 1
+    if count < 8 || width > 256 || width > count * 2 { return (0, 0) }
+    (low, width.to_u32())
+}
+
+/// A table is only worthwhile if every case is a short ASCII literal.
+/// Limit the load to two thirds so a miss always reaches an empty slot.
+priv fn string_case_width(u: Unit, arms: [u32]) -> (u32, u32) {
+    if arms.len() < 8 || arms.len() > 128 { return (0, 0) }
+    let longest: u32 = 0
+    let count: u32 = 0
+    for arm in arms {
+        let id = u.tree.nodes[arm].a
+        if id == NIL { continue }
+        let label = u.tree.nodes[id]
+        let name = if label.op is .Str { label.a }
+            else if label.op is .Template && u.tree.list(label.c).is_empty() { u.tree.list(label.a)[0] }
+            else { return (0, 0) }
+        let text = u.tree.str(name)
+        if text.len() > 96 || !is_ascii(text) { return (0, 0) }
+        longest = std.num.max(longest, text.len().to_u32())
+        count += 1
+    }
+    if count < 8 { return (0, 0) }
+    let width: u32 = 16
+    while width * 2 < 3 * count { width *= 2 }
+    (width, longest)
+}
+
 priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
     let value = b.reg()
     expr(mut b, u, n.a, value)
@@ -1692,12 +1739,37 @@ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
     let jumps: Vec<u32> = []
     let entries: Vec<u32> = []
     let arms = u.tree.list(n.b)
+    let (low, span) = case_range(u, arms)
+    let (width, longest) = if span != 0 { (span, 0u32) } else { string_case_width(u, arms) }
+    let start = b.values.len().to_u32()
+    if span != 0 { b.emit(CASE_TABLE, value, low.to_u32(), span) }
+    else if width != 0 {
+        b.emit_raw(RARE | (STRING_CASES << 8) | (longest << 16), value, b.const_base + start, width)
+        for _ in 0u32..width { b.values.push(UNDEFINED) }
+    }
+    // Inline absolute target PCs, followed by one miss slot.
+    let table = b.code.len().to_u32()
+    for _ in 0u32..width { b.code.push(NIL) }
     // Constants next to each other are looked up at once, up to `ends`. The comparisons one by one stay behind
     // the table, for numbers that aren't integers and strings that were just put together.
     let ends: u64 = 0
     let miss = NIL
     for at in 0..arms.len() {
         let item = u.tree.nodes[arms[at]]
+        if width != 0 {
+            if item.a == NIL { jumps.push(NIL); continue }
+            if span != 0 {
+                jumps.push(table + (constant_value(u, item.a).as_int() - low).to_u32())
+            } else {
+                let label = u.tree.nodes[item.a]
+                let name = if label.op is .Str { label.a } else { u.tree.list(label.a)[0] }
+                let i = hash_ascii_name(u.tree.str(name)) & (width - 1)
+                while !b.values[start + i].is_undefined() { i = (i + 1) & (width - 1) }
+                b.values[start + i] = u.names[name]
+                jumps.push(table + i)
+            }
+            continue
+        }
         if at == ends && miss != NIL { b.patch(miss); miss = NIL }
         if at >= ends {
             ends = at
@@ -1710,10 +1782,10 @@ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
                 let size = case_slots(count)
                 b.emit(SWITCH, value, NIL, size - 1)
                 miss = b.code.len().to_u32() - 2
-                let table = b.code.len().to_u32()
-                b.switches.push((table, count))
+                let pairs = b.code.len().to_u32()
+                b.switches.push((pairs, count))
                 for _ in 0u32..size * 2 { b.code.push(NIL) }
-                let k = table
+                let k = pairs
                 for i in at..ends {
                     let probe = u.tree.nodes[arms[i]].a
                     if probe == NIL { entries.push(NIL); continue }
@@ -1731,22 +1803,26 @@ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
         }
         if item.a == NIL { jumps.push(NIL); continue }
         let saved = b.next
-        let probe = binary_rhs(mut b, u, item.a)
+        let probe = if u.tree.nodes[item.a].op is .Null { NIL } else { binary_rhs(mut b, u, item.a) }
         // The branch is taken when `!==` is false.
         b.emit_raw(JFCMP | (15 << 24), value, NIL, probe)
         b.next = saved
         jumps.push(b.code.len().to_u32() - 2)
     }
     if miss != NIL { b.patch(miss) }
-    let other = b.jump(JMP, 0)
+    let other = if width == 0 { b.jump(JMP, 0) } else { b.code.push(NIL); table + width }
     let i: u64 = 0
-    for arm in u.tree.list(n.b) {
-        if jumps[i] == NIL { b.patch(other); other = NIL } else { b.patch(jumps[i]) }
-        if entries[i] != NIL { b.patch(entries[i]) }
+    for arm in arms {
+        if jumps[i] == NIL { b.patch(other); other = NIL }
+        else if b.code[jumps[i]] == NIL { b.patch(jumps[i]) }
+        if width == 0 && entries[i] != NIL { b.patch(entries[i]) }
         statements(mut b, u, u.tree.nodes[arm].b)
         i += 1
     }
     if other != NIL { b.patch(other) }
+    for slot in table..table + width {
+        if b.code[slot] == NIL { b.code[slot] = b.code[table + width] }
+    }
     finish_target(mut b)
     leave_scope(mut b, u, n.c)
 }

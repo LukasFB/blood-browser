@@ -1,0 +1,230 @@
+namespace js
+
+test "switch uses strict comparisons, keeps the discriminant and stops at the first matching case" {
+    verify_script("""
+        function kind(x){
+            switch(x){
+                case null:return 'N';
+                case 0:return 'Z';
+                case 0:return 'bad';
+                case 1:return 'I';
+                default:return '-';
+                case '1':return 'S';
+                case 1n:return 'B';
+                case void 0:return 'U';
+                case NaN:return 'bad';
+            }
+        }
+        [null,-0,1,'1',1n,undefined,NaN,false,{valueOf(){throw 3}}].map(kind).join('')
+        """, "NZISBU---")?
+    verify_script("""
+        function choose(x){
+            let seen=[];
+            switch(x){
+                case (seen.push('a'),x=2):seen.push('bad');break;
+                default:seen.push('d');break;
+                case (seen.push('b'),1):seen.push('m');
+                case (seen.push('c'),3):seen.push('f');break;
+            }
+            return seen.join('');
+        }
+        choose(1)+':'+choose(7)
+        """, "abmf:abcd")?
+    verify_script("try{switch(1){case x:break;case 1:let x}}catch(e){e.name}", "ReferenceError")?
+    verify_script("let i=0;try{switch(1){case (()=>{throw 7})():break;case ++i:break}}catch(e){i+e}", "7")?
+    verify_script("function* f(){switch(2){case yield 3:return 5;default:return 6}}let g=f();g.next().value+g.next(2).value", "8")?
+    verify_script("""
+        let decl='';
+        for(let i=0;i<270;i++)decl+='let x'+i+'='+i+';';
+        let f=Function('v',decl+'switch(v){case x269:return 1;case 128:return 2;case 2147483647:return 3;default:return 4}');
+        [269,128,2147483647,'269'].map(f).join('')
+        """, "1234")?
+}
+
+test "dense numeric switches preserve first matches, defaults, holes and fallthrough" {
+    verify_script("""
+        function pick(n) {
+            let tag='';
+            switch(n){
+                case -3: return 'a';
+                case -2: return 'b';
+                case -1: return 'c';
+                case 0: return 'd';
+                case 0: return 'bad';
+                default: tag='.';
+                case 2: return tag+'e';
+                case 3: return 'f';
+                case 4: return 'g';
+            }
+        }
+        [-3,-2,-1,-0,0,1,2,3,4,NaN,'4',2n,0.5,4294967296].map(pick).join('')
+        """, "abcdd.eefg.e.e.e.e.e")?
+    verify_script("""
+        function miss(x) {
+            switch(x) {
+                case 2147483640: return 1;
+                case 2147483641: case 2147483642: case 2147483643:
+                case 2147483644: case 2147483645: case 2147483646: return 2;
+                case 2147483647: return 3;
+            }
+            return 0;
+        }
+        [2147483640,2147483641,2147483647,2147483648,-2147483649,NaN,Infinity].map(miss).join('')
+        """, "1230000")?
+}
+
+test "string switches keep cooked first matches, default fallthrough and dynamic effects" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.eval_script("""
+        function pick(x) {
+            let s='';
+            switch(x) {
+                case `alpha`: return 'A';
+                case 'alpha': return 'bad';
+                case '': return 'E';
+                case `17`: return 'N';
+                default: s='-';
+                case 'omega': return s+'O';
+                case `snow`: return 'W';
+                case 'blue': case 'green': return 'C';
+                case `end`: return 'Z';
+            }
+        }
+        pick('alpha')
+        """, "string-switch.js")?
+    let pick = rt.funcs[1]
+    let found = false
+    for pc in pick.start..pick.end {
+        if (rt.code[pc] & 0xFFFF) == (RARE | 128 | (STRING_CASES << 8)) { found = true; break }
+    }
+    assert found
+    rt.collect()
+    let got = rt.eval_script("""
+        let obj={toString(){throw 1}};
+        [ ['al','pha'].join(''), '', String(17), 17, 'omega', 'snow',
+          'blue', 'green', 'end', obj, Symbol(), null ].map(pick).join(',')
+        """, "string-values.js")?
+    assert rt.to_utf8(got) == "A,E,N,-O,O,W,C,C,Z,-O,-O,-O"
+    verify_script("""
+        let calls=0;
+        function key(){calls++;return 'k'}
+        function pick(x) {
+            switch(x) {
+                case 'a': return 1;
+                case 'b': case 'c': case 'd': case 'e': case 'f': case 'g': case 'h': return 2;
+                case `$${key()}`: return 3;
+                case 'k': return 4;
+            }
+            return 0;
+        }
+        [pick('a'),calls,pick('k'),calls,pick('x'),calls].join(',')
+        """, "1,0,3,1,0,2")?
+}
+
+test "string case probes follow collisions and distinguish duplicate cooked values" {
+    verify_script("""
+        function hit(x) {
+          let y = 0;
+          switch (x) {
+            case `red`: return 1;
+            case 'orange': return 2;
+            case 'green': return 3;
+            case '': return 4;
+            case '0': return 5;
+            default: y=20;
+            case 'blue': y+=6; break;
+            case 'black': return 7;
+            case 'white': return 8;
+            case 'red': return 9;
+            case 'violet': return 10;
+            case 'yellow': return 11;
+          }
+          return y;
+        }
+        let misses=0;
+        let miss={toString(){++misses;return 'red'}};
+        let words=['red', 'orange', 'green', '', '0', 'blue', 'black', 'white', 'violet', 'yellow'];
+        let result=words.map(x=>hit([x.slice(0,1),x.slice(1)].join('')));
+        result.push(hit(0),hit('r'.repeat(97)),hit('weiß'),hit(miss),hit('xxx'),misses);
+        result.join(',')
+        """, "1,2,3,4,5,6,7,8,10,11,26,26,26,26,26,0")?
+}
+
+test "non-ASCII case literals still match cooked code units" {
+    verify_script("""
+        function choose(x) {
+          switch (x) {
+            case `red`: return 'R';
+            case 'orange': case 'green': case 'blue': return 'C';
+            case 'white': return 'W';
+            case 'black': return 'B';
+            case '': return 'E';
+            case `雪`: return 'snow';
+            case '雪': return 'later';
+            case 'hellö': return 'hi';
+            default: return 'other';
+          }
+        }
+        [choose(String.fromCharCode(38634)),choose('snow'), choose('hellö'),
+         choose('hel'+'lö'),choose(null),choose('red')].join(',')
+        """, "snow,other,hi,hi,other,R")?
+}
+
+test "string cases survive lazy reparse and GC above a 16-bit constant base" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    // Repeating the same JS literal would let Builder.constant share one entry.
+    while rt.consts.len() < 65537 { rt.consts.push(UNDEFINED) }
+    rt.gc_stress = true
+    let source = """
+        function pick(x){
+            switch(x){
+                case 'k06ah2a5': return 1;
+                case `k0w9gl1q`: return 2;
+                case 'k0w9gl1q': return 3;
+                case '4294967294': return 4;
+                case '': return 5;
+                case '17': return 6;
+                case 'snow': return 7;
+                case 'a\\0b': return 8;
+                default: return x===`fallback` ? 9 : 0;
+            }
+        }
+        """
+    source.push(std.text.repeat(" ", 9000))
+    let _ = rt.eval_script(source, "late-labels.js")?
+    rt.collect()
+    assert rt.eval_script("pick(null)", "first.js")? == Value.int(0)
+    // The calling script has not referred to either colliding string yet.
+    rt.collect()
+    let v = rt.eval_script("""
+        [pick(['k06a','h2a5'].join('')),pick(('雪k0w9gl1q').slice(1)),
+         pick(String(4294967294)),pick(''),pick(17),pick(String(17)),
+         pick('snow'),pick('a\\0b'),pick('fallback'),pick('雪')].join(',')
+        """, "again.js")?
+    assert rt.to_utf8(v) == "1,2,4,5,0,6,7,8,9,0"
+}
+
+test "string switch continue still polls the loop backedge" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.eval_script("""
+        function turn(x,stop) {
+            for(;;) {
+                switch(x){
+                    case 'a': case 'b': case 'c': case 'd':
+                    case 'e': case 'f': case 'g': case 'h':
+                        if(stop) return 7;
+                        continue;
+                    default: return 0;
+                }
+            }
+        }
+        turn('h',true)
+        """, "turn.js")?
+    assert rt.eval_script("turn('h',true)", "warm.js")? == Value.int(7)
+    rt.set_deadline(std.perf.now_ns() + 100000000)
+    assert (try rt.eval_script("turn('h',false)", "spin.js")).is_err()
+    assert rt.terminated && rt.frames.is_empty() && rt.top == 0
+}
