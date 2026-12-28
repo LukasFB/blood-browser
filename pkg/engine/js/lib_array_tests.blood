@@ -9,6 +9,55 @@ test "array species, constructor forwarding, sparse flatten and locale string" {
     assert rt.eval_script("[null,{toLocaleString(){return 'hi'}}].toLocaleString()===',hi'", "locale.js")? == TRUE
 }
 
+test "filling fresh arrays keeps the cell store proportional to the retained values" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let before = rt.heap.len()
+    assert rt.eval_script("""
+        var keep=[];
+        for (var i=0; i<32; ++i) keep.push(new Array(16384).fill(i));
+        keep.every((a,i)=>a.length===16384 && a[0]===i && a[8192]===i && a[16383]===i)
+        """, "filled.js")? == TRUE
+    // Allow room for all objects, headers and regions, but not a chain of discarded lists per array.
+    assert rt.heap.len() < before + 2 * 32 * 16384
+}
+
+test "fill respects indexed setters, coercion and sparse ranges" {
+    verify_script("""
+        const v={}, a=Array(4), result=a.fill(v);
+        result===a && Object.keys(a).length===4 && a.every(x=>x===v)
+        """, "true")?
+    verify_script("""
+        let seen=0;
+        const a=Array(3);
+        const start={valueOf(){
+            Object.setPrototypeOf(a,Object.create(Array.prototype,{1:{set(v){seen=v}}}));
+            return 0;
+        }};
+        a.fill(9,start);
+        [a[0],seen,Object.hasOwn(a,1),a[2]].join()
+        """, "9,9,false,9")?
+    verify_script("""
+        const a=Array(3);
+        const end={valueOf(){Object.defineProperty(a,1,{value:7});return 3}};
+        let error;
+        try {a.fill(2,0,end)} catch(e) {error=e.name}
+        [error,a[0],a[1],2 in a].join()
+        """, "TypeError,2,7,false")?
+    verify_script("let a=Array(4); try{Object.preventExtensions(a).fill(1)}catch(e){e.name}", "TypeError")?
+    verify_script("let s='';new Proxy(Array(3),{set(_,k){s+=k;return true}}).fill(7);s", "012")?
+    verify_script("let a=Array(1e8);a.fill(7,1,2);[a.length,0 in a,a[1],2 in a].join()", "100000000,false,7,false")?
+}
+
+test "whole-array fill still obeys the heap budget" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.collect()
+    rt.set_heap_limit(rt.live_bytes + 1_000_000)
+    assert (try rt.eval_script("new Array(262144).fill(7)", "over.js")).is_err()
+    assert rt.terminated
+}
+
 test "copyWithin moves overlapping blocks and holes after converting the indexes" {
     verify_script("""
         const a = Array.from({length: 600}, (_, i) => i);

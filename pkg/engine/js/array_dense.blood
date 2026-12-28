@@ -3,15 +3,21 @@
 /// is what the standard's delete at the new place comes to, as long as no prototype has indexes.
 namespace js
 
+/// Check after argument conversion, which can change the length or install indexed setters.
+priv fn free_elements(rt: Runtime, o: Value, n: u64) -> bool {
+    if rt.class_of(o) != CLASS_ARRAY || rt.inherits_elements(o.ix()) || n == 0 || n > 0x3FFF_FFFF { return false }
+    let at = o.ix()
+    if rt.heap[at] & (HF_FROZEN_ELEMS | HF_SEALED_ELEMS | HF_NO_EXTEND | HF_FIXED_LENGTH | HF_PROTO) != 0 { return false }
+    if rt.shapes[rt.shape_of(at)].flags & (SF_INDEXES | SF_NO_EXTEND) != 0 { return false }
+    rt.array_len(at).to_u64() == n
+}
+
 /// The list of `o` when its elements `0..n` may be read, moved, removed and added freely, or 0. Nothing
 /// that runs a script may come between this and the use of the list.
 priv fn free_list(rt: Runtime, o: Value, n: u64) -> u32 {
-    if rt.class_of(o) != CLASS_ARRAY || rt.inherits_elements(o.ix()) || n == 0 || n > 0x3FFF_FFFF { return 0 }
-    let at = o.ix()
-    if rt.heap[at] & (HF_FROZEN_ELEMS | HF_SEALED_ELEMS | HF_NO_EXTEND | HF_FIXED_LENGTH | HF_PROTO) != 0 { return 0 }
-    if rt.shapes[rt.shape_of(at)].flags & (SF_INDEXES | SF_NO_EXTEND) != 0 { return 0 }
-    let list = rt.elems(at)
-    if rt.array_len(at).to_u64() != n || n > rt.list_cap(list).to_u64() { return 0 }
+    if !free_elements(rt, o, n) { return 0 }
+    let list = rt.elems(o.ix())
+    if n > rt.list_cap(list).to_u64() { return 0 }
     list
 }
 
