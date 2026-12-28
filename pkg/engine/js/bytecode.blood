@@ -2060,14 +2060,25 @@ priv fn binary_rhs(mut b: Builder, u: Unit, id: u32) -> u32 {
     let local = local_read(b, u, n)
     if local != NIL { return rhs_reg(local) }
     let r = b.reg()
+    if n.op is .Template && u.tree.list(n.c).is_empty() && b.depth < 384 {
+        // Keep the result slot and literal's scratch high-water mark. The
+        // cooked string is already rooted in the ordinary constant pool.
+        b.high = std.num.max(b.high, b.next + 1)
+        return RHS_CONST | b.constant(u.names[u.tree.list(n.a)[0]])
+    }
     expr(mut b, u, id, r)
     rhs_reg(r)
 }
 
 priv fn binary_left(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) -> u32 {
-    if simple_rhs(u, n.b) {
-        let r = local_read(b, u, u.tree.nodes[n.a])
-        if r != NIL { return r }
+    let r = local_read(b, u, u.tree.nodes[n.a])
+    if r != NIL {
+        if preserves_locals(u, n.b, 5) { return r }
+        // Equality with a plain template cannot reassign the left input.
+        // Leave relational loop headers on their original lowering path.
+        let op = n.flags & 31
+        let rhs = u.tree.nodes[n.b]
+        if op >= 12 && op < 16 && rhs.op is .Template && u.tree.list(rhs.c).is_empty() { return r }
     }
     expr(mut b, u, n.a, dst)
     dst
@@ -2112,11 +2123,20 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
         .Binary if op >= 12 && op < (if when { 16 } else { 20 }) => {
             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
             let relation = if when { op ^ 1 } else { op }
+            // Minified guards often put the literal first. A null test in either
+            // order can use the sentinel below. Strict equality also accepts
+            // other effect-free constants as immediate or pool operands.
+            let cmp = n
+            if (op <= 15 && u.tree.nodes[n.a].op is .Null) ||
+                ((op == 14 || op == 15) && !constant_value(u, n.a).is_empty() && constant_value(u, n.b).is_empty()) {
+                cmp.a = n.b
+                cmp.b = n.a
+            }
             let saved = b.next
-            let lhs = binary_left(mut b, u, n, tmp)
+            let lhs = binary_left(mut b, u, cmp, tmp)
             // The wide branch has room for a null sentinel; no LOAD or
             // coercion is needed for either equality relation with null.
-            let rhs = if op <= 15 && u.tree.nodes[n.b].op is .Null { NIL } else { binary_rhs(mut b, u, n.b) }
+            let rhs = if op <= 15 && u.tree.nodes[cmp.b].op is .Null { NIL } else { binary_rhs(mut b, u, cmp.b) }
             b.emit_raw(JFCMP | (relation << 24), lhs, NIL, rhs)
             b.next = saved
             to.push(b.code.len().to_u32() - 2)
@@ -2309,8 +2329,8 @@ priv fn await_value(mut b: Builder, dst: u32) {
 }
 
 
-/// A simple read needs no snapshot of the base if both operands are
-/// already registers. Assignment targets in general still need place().
+/// Borrow a local base only while evaluating a key that cannot
+/// reassign it. Assignment targets in general still need place().
 priv fn direct_place(mut b: Builder, u: Unit, id: u32) -> Place {
     let n = u.tree.nodes[id]
     if n.flags & js.ast.F_OPTIONAL == 0 && (n.op is .Member | .Index) {
@@ -2321,6 +2341,11 @@ priv fn direct_place(mut b: Builder, u: Unit, id: u32) -> Place {
             }
             let k = local_read(b, u, u.tree.nodes[n.b])
             if k != NIL { return Place { op: INDEX, base: obj, key: k } }
+            if preserves_locals(u, n.b, 5) {
+                let key = b.reg()
+                expr(mut b, u, n.b, key)
+                return Place { op: INDEX, base: obj, key }
+            }
         }
     }
     place(mut b, u, id)
