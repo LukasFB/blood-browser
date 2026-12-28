@@ -1,0 +1,58 @@
+namespace js
+
+test "partial marking follows aliases, overflow slots and private records on native-only objects" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let owner = rt.new_object()
+    let array = rt.new_array_sized(0)
+    rt.no_gc += 1
+    let before = enter(mut rt)
+    let child = rt.new_array([owner, array])
+    let record = rt.new_array([Value.int(73)])
+    rt.private_slots.insert(owner.ix(), record)
+    rt.array_push(array, child)
+    for name in ["a", "b", "c", "d"] {
+        let k = rt.key(name)
+        rt.define(owner, k, TRUE)
+    }
+    let key = rt.key("overflow")
+    rt.define(owner, key, child)
+    assert (rt.heap[owner.ix() + 1] >> 32) != 0
+    rt.collect_young()
+    assert rt.get(owner, key)? == child && rt.get(array, Key.index(0))? == child
+    assert rt.get(child, Key.index(0))? == owner && rt.get(child, Key.index(1))? == array
+    assert rt.get(record, Key.index(0))? == Value.int(73)
+    rt.set(array, Key.index(0), UNDEFINED)?
+    rt.collect_young()
+    assert rt.get(owner, key)? == child && rt.get(child, Key.index(0))? == owner
+    leave(mut rt, before)
+    rt.no_gc -= 1
+    rt.collect()
+    assert !rt.private_slots.contains(owner.ix())
+}
+
+test "partial marking traces native-only weak maps transitively and clears a dead young target" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let ctor = rt.get_str(rt.global(), "WeakMap")?
+    let map = rt.construct(ctor, [])?
+    let key = rt.new_object()
+    let weak = make_weak_ref(mut rt, rt.proto(P_WEAK_REF), key)
+    rt.no_gc += 1
+    let before = enter(mut rt)
+    let dead = rt.new_object()
+    let linked = rt.new_object()
+    let value = rt.new_array([Value.int(42)])
+    rt.set_hidden(weak, 0, dead)
+    let _ = rt.invoke(map, js.sym.SET, [key, linked])?
+    let _ = rt.invoke(map, js.sym.SET, [linked, value])?
+    let _ = rt.invoke(map, js.sym.SET, [dead, dead])?
+    rt.ret = UNDEFINED
+    rt.collect_young()
+    assert rt.hidden(weak, 0) == UNDEFINED
+    assert rt.invoke(map, js.sym.GET, [key])? == linked
+    assert rt.invoke(map, js.sym.GET, [linked])? == value
+    assert rt.get(value, Key.index(0))? == Value.int(42)
+    leave(mut rt, before)
+    rt.no_gc -= 1
+}
