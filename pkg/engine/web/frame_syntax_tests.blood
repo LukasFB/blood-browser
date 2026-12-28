@@ -25,6 +25,10 @@ test "frame syntax loans preserve lazy functions, nested peer calls and independ
     let used:u64 = 0
     for heap in p.host.html_api.bridge.syntax.heaps { used += heap.slots.len() }
     assert used == 3
+    let memory = p.host.html_api.bridge.syntax_memory()
+    assert memory.trees == 2 && memory.node_bytes > 0 && memory.ref_bytes > 0
+    assert memory.used_bytes > memory.node_bytes + memory.ref_bytes
+    assert memory.reserved_bytes >= memory.used_bytes
     assert p.evaluate("frames[0].step(1)")? == "5"
     assert p.evaluate("frames[1].step(2)")? == "8"
     assert p.evaluate("frames[0].callPeer(frames[1])")? == "31"
@@ -33,6 +37,7 @@ test "frame syntax loans preserve lazy functions, nested peer calls and independ
     assert p.evaluate("[frames[0].late(4),frames[2].late(4)]")? == "[6,2]"
     let _ = p.set_content("<p>fresh</p>","https://events.test/")
     assert p.host.html_api.bridge.syntax.pool.is_empty()
+    assert p.host.html_api.bridge.syntax_memory().used_bytes == 0
 }
 
 test "two identical scripts in a single frame never borrow the same syntax" {

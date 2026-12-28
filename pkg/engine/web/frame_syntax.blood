@@ -137,3 +137,30 @@ priv fn forget_frame_syntax(mut p: Page, ix: u32) {
         }
     }
 }
+
+/// Storage retained by parked frame trees, without exposing their mutable syntax pools.
+pub struct FrameSyntaxMemory {
+    pub trees: u64 = 0
+    pub node_bytes: u64 = 0
+    pub ref_bytes: u64 = 0
+    pub used_bytes: u64 = 0
+    pub reserved_bytes: u64 = 0
+}
+
+priv fn syntax_capacity<T>(v: Vec<T>) -> u64 { v.cap() * std.mem.size_of<T>() }
+priv fn syntax_used<T>(v: Vec<T>) -> u64 { v.len() * std.mem.size_of<T>() }
+
+pub fn FrameBridge.syntax_memory(bridge: FrameBridge) -> FrameSyntaxMemory {
+    let m = FrameSyntaxMemory {}
+    for t in bridge.syntax.pool {
+        if t.nodes.is_empty() { continue }
+        m.trees += 1
+        m.node_bytes += syntax_used(t.nodes)
+        m.ref_bytes += syntax_used(t.refs)
+        m.used_bytes += syntax_used(t.lists) + syntax_used(t.scopes) + syntax_used(t.bindings)
+        m.reserved_bytes += syntax_capacity(t.nodes) + syntax_capacity(t.lists) + syntax_capacity(t.refs)
+            + syntax_capacity(t.scopes) + syntax_capacity(t.bindings)
+    }
+    m.used_bytes += m.node_bytes + m.ref_bytes
+    m
+}

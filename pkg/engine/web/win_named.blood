@@ -33,17 +33,7 @@ priv fn named_twice(d: dom.Document, scripts: Scripts, first: base.NodeId, name:
     let id = d.atoms.find(name) ?? base.NO_ATOM
     // A named form or image may precede the only matching ID.
     // window_named_node already refreshed scripts.named for this document.
-    if id != base.NO_ATOM {
-        let by_id = d.by_id(d.root, id)
-        if by_id.is_some() && by_id != first { return true }
-        if d.id_shared(id) {
-            let at = d.id_heads[id.ix]
-            while at.is_some() {
-                if at != first && d.root_of(at) == d.root { return true }
-                at = d.nodes[at.ix].id_next
-            }
-        }
-    }
+    if d.has_other_id(d.root, id, first) { return true }
     for at in scripts.named {
         if at != first && d.attr(at, base.atom.NAME) is .Some(s) && s == name { return true }
     }

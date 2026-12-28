@@ -469,3 +469,9 @@ pub fn FontDb.into_installed(move db: FontDb) -> Option<FontDb> {
     clean.version = 1
     .Some(move clean)
 }
+
+pub fn FontDb.file_capacity_bytes(db: FontDb) -> u64 {
+    let n: u64 = 0
+    for f in db.files { n += f.data.cap() }
+    n
+}
