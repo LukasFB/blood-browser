@@ -1172,6 +1172,7 @@ priv fn fj_fast_one_record_at(mut rt: Runtime, base: u64, len: u64, pos_body: u6
     }
     if pos >= len || rt.latin[base + pos] != 125u8 { rt.bump = o; return (0, EMPTY) }
     if pred_n + 2 < obj_words { for k in pred_n..(obj_words - 2) { rt.heap[o + 2 + k] = UNDEFINED.bits } }
+    rt.charge((rt.bump - o).to_u64() * 8)
     if rt.entry.level != 0 { rt.handed += (rt.bump - o).to_u64() }
     (pos + 1, Value.object(o))
 }
@@ -1197,6 +1198,7 @@ priv fn fj_make_array_slice(mut rt: Runtime, arr_shape: u32, sbuf: [u64], items:
         let list = rt.bump
         let o = list + lwords
         rt.bump = o + awords
+        rt.charge((lwords + awords).to_u64() * 8)
         if rt.entry.level != 0 { rt.handed += (lwords + awords).to_u64() }
         rt.heap[list] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
         if items.is_empty() {
@@ -1334,6 +1336,7 @@ priv fn fj_fast_array_tiny(mut rt: Runtime, base: u64, len: u64, pos0: u64, shap
         let list = rt.bump
         let o = list + lwords
         rt.bump = o + awords
+        rt.charge((lwords + awords).to_u64() * 8)
         if rt.entry.level != 0 { rt.handed += (lwords + awords).to_u64() }
         rt.heap[list] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
         for i in 0..count.to_u64() { rt.heap[list.to_u64() + 1 + i] = sbuf[i] }

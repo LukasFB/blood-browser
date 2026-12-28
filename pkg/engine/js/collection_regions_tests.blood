@@ -1,0 +1,129 @@
+namespace js
+
+test "small gaps after a large free run do not keep large lists growing the heap" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(60000)
+    let held: Vec<Root> = []
+    for i in 0u32..32 {
+        let _ = rt.new_list(200)
+        let a = rt.new_array([Value.uint(i.to_u64())])
+        held.push(rt.root(a))
+    }
+    let size = rt.heap.len()
+    for _i in 0..3 {
+        rt.collect()
+        rt.set_heap_limit(rt.live_bytes + 400000)
+        let list = rt.new_list(40000)
+        rt.poll()?
+        assert rt.heap.len() == size && rt.list_cap(list) >= 40000
+    }
+    for i in 0..held.len() {
+        let a = rt.rooted(held[i])
+        assert rt.get(a, Key.index(0))? == Value.uint(i)
+        rt.unroot(held[i])
+    }
+}
+
+test "reusing a large run still counts the live list against the heap limit" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(60000)
+    for i in 0u32..32 {
+        let _ = rt.new_list(200)
+        let a = rt.new_array([Value.uint(i.to_u64())])
+        let _ = rt.root(a)
+    }
+    rt.collect()
+    rt.set_heap_limit(rt.live_bytes + 100000)
+    let list = rt.new_list(40000)
+    let _ = rt.root(Value.cell(list))
+    assert (try rt.poll()).is_err() && rt.terminated
+}
+
+test "reusing a trimmed array and its remainder is not billed a second time" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let a = rt.new_array_sized(600000)
+    let _ = rt.root(a)
+    rt.collect()
+    let size = rt.heap.len()
+    rt.set_heap_limit(rt.live_bytes + 100000)
+    assert rt.set_length(a.ix(), 0)
+    let first = rt.new_list(400000)
+    let _ = rt.root(Value.cell(first))
+    rt.poll()?
+    let second = rt.new_list(150000)
+    let _ = rt.root(Value.cell(second))
+    rt.poll()?
+    assert rt.heap.len() == size && rt.array_len(a.ix()) == 0
+}
+
+test "a small recycled list fits below the size of one bump region" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(300000)
+    rt.collect()
+    let size = rt.heap.len()
+    rt.set_heap_limit(rt.live_bytes + 65536)
+    let held = rt.new_list(400)
+    let _ = rt.root(Value.cell(held))
+    rt.poll()?
+    assert rt.heap.len() == size
+    let extra = rt.new_list(7790)
+    let _ = rt.root(Value.cell(extra))
+    assert (try rt.poll()).is_err() && rt.terminated
+}
+
+test "a small allocation does not split a usable run before a large request" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(300000)
+    rt.collect()
+    let size = rt.heap.len()
+    let a = rt.new_list(400)
+    rt.list_set(a, 399, Value.int(67))
+    let b = rt.new_list(298000)
+    assert rt.list_cap(b) >= 298000 && rt.heap.len() == size
+    assert rt.list_get(a, 399) == Value.int(67)
+}
+
+test "a final recycled bump region grows by just the missing storage" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(300000)
+    rt.collect()
+    let size = rt.heap.len()
+    let a = rt.new_list(400)
+    rt.list_set(a, 399, Value.int(67))
+    let b = rt.new_list(302000)
+    assert rt.list_cap(b) >= 302000 && rt.heap.len() <= size + REGION.to_u64()
+    assert rt.list_get(a, 399) == Value.int(67)
+}
+
+test "an unused refill leaves room for text outside the cell heap" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(300000)
+    rt.collect()
+    rt.set_heap_limit(rt.live_bytes + REGION.to_u64() * 8)
+    let held = rt.new_list(400)
+    let _ = rt.root(Value.cell(held))
+    let _ = rt.str("ab")
+    rt.poll()?
+    assert rt.list_cap(held) >= 400
+}
+
+test "the small remainder of a swept run counts against the heap limit" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let _ = rt.new_list(300000)
+    rt.collect()
+    rt.set_heap_limit(rt.live_bytes + 299938 * 8)
+    let first = rt.new_list(299936)
+    let _ = rt.root(Value.cell(first))
+    rt.poll()?
+    let last = rt.new_list(62)
+    let _ = rt.root(Value.cell(last))
+    assert (try rt.poll()).is_err() && rt.terminated
+}

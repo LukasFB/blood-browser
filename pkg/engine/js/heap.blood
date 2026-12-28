@@ -95,8 +95,9 @@ priv fn cell_words(h: u64) -> u32 {
 @inline
 @overflow(wrap)
 pub fn Runtime.alloc(mut rt: Runtime, words: u32) -> u32 {
-    // A callback may use only a few words of a large free run. Count
-    // the words it uses, including those taken from the current bump range.
+    // A bump region can already be resident and still contain no live cells.
+    // Charge just the cell, whether it comes from new or recycled storage.
+    rt.charge(words.to_u64() * 8)
     if rt.entry.level != 0 { rt.handed += words.to_u64() }
     let at = rt.bump
     if rt.bump_end - at >= words {
@@ -132,10 +133,10 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
                 let _ = try rt.runs.swap_remove(i)
                 hand_out(mut rt, at, at + len)
                 if words >= 1024 {
-                    rt.retire(at + words, at + len)
+                    free_run(mut rt, at + words, at + len)
                     return at
                 }
-                rt.retire(rt.bump, rt.bump_end)
+                free_run(mut rt, rt.bump, rt.bump_end)
                 rt.bump = at + words
                 rt.bump_end = at + len
                 return at
@@ -146,7 +147,7 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
     }
     let end = rt.heap.len().to_u32()
     if rt.bump_end != end {
-        rt.retire(rt.bump, rt.bump_end)
+        free_run(mut rt, rt.bump, rt.bump_end)
         rt.bump = end
     }
     let have = end - rt.bump
@@ -158,9 +159,13 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
         grow_words(mut rt, n)
         left -= n.to_u32()
     }
+    // Explicit returns can keep the live budget flat while small holes
+    // force the arena to grow. A sweep coalesces them without charging
+    // the same storage twice against the heap limit.
+    rt.heap_growth += grow.to_u64() * 8
+    if rt.heap_growth > rt.gc_at && !rt.gc_due { rt.want_gc() }
     rt.bump_end = end + grow
     hand_out(mut rt, end, end + grow)
-    rt.charge(grow.to_u64() * 8)
     let at = rt.bump
     rt.bump += words
     at
@@ -179,7 +184,7 @@ pub fn Runtime.ensure_bump(mut rt: Runtime, words: u32) {
             let at = run.to_u32()
             let _ = try rt.runs.swap_remove(i)
             hand_out(mut rt, at, at + len)
-            rt.retire(rt.bump, rt.bump_end)
+            free_run(mut rt, rt.bump, rt.bump_end)
             rt.bump = at
             rt.bump_end = at + len
             return
@@ -187,7 +192,7 @@ pub fn Runtime.ensure_bump(mut rt: Runtime, words: u32) {
     }
     let end = rt.heap.len().to_u32()
     if rt.bump_end != end {
-        rt.retire(rt.bump, rt.bump_end)
+        free_run(mut rt, rt.bump, rt.bump_end)
         rt.bump = end
     }
     let have = end - rt.bump
@@ -201,10 +206,11 @@ pub fn Runtime.ensure_bump(mut rt: Runtime, words: u32) {
     }
     rt.bump_end = end + grow
     hand_out(mut rt, end, end + grow)
-    rt.charge(grow.to_u64() * 8)
+    rt.heap_growth += grow.to_u64() * 8
+    if rt.heap_growth > rt.gc_at && !rt.gc_due { rt.want_gc() }
 }
 
-/// Remember that what lies in `from..to` was allocated under the present `entry`.
+/// Mark a range available to the current entry. Count the words only as cells use them.
 @inline
 priv fn hand_out(mut rt: Runtime, from: u32, to: u32) {
     if rt.entry.level != 0 {
@@ -256,6 +262,13 @@ pub fn Runtime.charge(mut rt: Runtime, bytes: u64) {
 
 /// Give words `from..to` back.
 pub fn Runtime.retire(mut rt: Runtime, from: u32, to: u32) {
+    if to <= from { return }
+    release_charge(mut rt, (to - from).to_u64() * 8)
+    free_run(mut rt, from, to)
+}
+
+/// Swept gaps and unused reservations go straight to the free lists.
+priv fn free_run(mut rt: Runtime, from: u32, to: u32) {
     if to <= from { return }
     let len = to - from
     rt.heap[from] = len.to_u64()
@@ -724,7 +737,7 @@ priv fn shed_syntax(mut rt: Runtime) {
 priv fn collection(mut rt: Runtime, partial: bool) {
     let t0 = std.perf.now_ns()
     if !partial { shed_syntax(mut rt) }
-    rt.retire(rt.bump, rt.bump_end)
+    free_run(mut rt, rt.bump, rt.bump_end)
     rt.bump = 0
     rt.bump_end = 0
     rt.marks.clear()
@@ -747,10 +760,16 @@ priv fn collection(mut rt: Runtime, partial: bool) {
     rt.gc_count += 1
     // I_JSON_* shape caches refer to append-only rt.shapes (permanently marked in mark_roots) and are epoch-guarded.
     rt.debt = 0
+    rt.heap_growth = 0
     rt.gc_due = false
     rt.sifted_from = if partial { rt.entry.handed } else { 0 }
     rt.sifted_to = rt.handed
-    if !partial { rt.gc_at = std.num.max(rt.gc_min, rt.live_bytes) }
+    if !partial {
+        // Linked source, code and shape tables remain in the limit. Counting all of them again as
+        // allocation headroom can let a small working set fill the page with temporary objects.
+        let working = rt.live_bytes - rt.metadata_bytes
+        rt.gc_at = std.num.max(rt.gc_min, working + std.num.min(rt.metadata_bytes, SYNTAX_KEPT))
+    }
     let size = std.perf.rss_bytes() ?? 0
     rt.gc_size = enough(size)
     rt.gc_ns += std.perf.now_ns() - t0
@@ -826,7 +845,7 @@ priv fn sweep(mut rt: Runtime, partial: bool) {
                 }
             }
             if run != 0 {
-                rt.retire(run, at)
+                free_run(mut rt, run, at)
                 run = 0
             }
             live += n.to_u64()
@@ -842,7 +861,7 @@ priv fn sweep(mut rt: Runtime, partial: bool) {
     }
     if run != 0 {
         if !partial && run >= 2 { rt.heap.truncate(run.to_u64()) }
-        else { rt.retire(run, end) }
+        else { free_run(mut rt, run, end) }
     }
     rt.heap[0] = KIND_LIST.to_u64() << 32
     if compact { compact_text(mut rt) }
