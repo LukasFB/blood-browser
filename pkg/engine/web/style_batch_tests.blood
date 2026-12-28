@@ -1,5 +1,55 @@
 namespace web
 
+test "interaction flags cross a named slot and a shadow host in both directions" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt,"""
+        <!doctype html><style>
+          #report { width:20px }
+          #h:focus-within + #report { width:40px }
+        </style>
+        <div id=h><div id=child tabindex=0 slot=a></div></div><div id=report></div>
+        """)
+    rt.host.doc.log_mutations = true
+    rt.host.o.check_layout = true
+    assert run(mut rt,"""
+        var sr=h.attachShadow({mode:'open'});
+        sr.innerHTML='<style>:host(:focus-within) #inner{width:37px} #inner{width:12px} slot::slotted(:focus){height:19px}</style><slot name=a></slot><div id=inner tabindex=0></div>';
+        var inner=sr.getElementById('inner');
+        var sizes=()=>[report,inner,child].map((n,i)=>i===2?n.getBoundingClientRect().height:n.getBoundingClientRect().width).join('/');
+        sizes()
+        """) == "20/12/0"
+    assert run(mut rt,"child.focus({preventScroll:true}); sizes()") == "40/37/19"
+    assert run(mut rt,"inner.focus({preventScroll:true}); sizes()") == "40/37/0"
+    assert run(mut rt,"inner.blur(); sizes()") == "20/12/0"
+}
+
+test "interaction flags keep counters inherited units and field edits across style reads" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt,"""
+        <!doctype html><style>
+          main { font-size:10px; counter-reset:num 9 }
+          main:focus-within { font-size:20px }
+          #field:focus { counter-increment:num }
+          #meter { width:3em }
+          #meter::before { content:counter(num) }
+          #tick:checked ~ #meter { padding-left:7px }
+          #tick { margin:0; padding:0; border:0 }
+          #tick:focus { appearance:none }
+        </style>
+        <main><div id=field tabindex=0></div><input id=tick type=checkbox><div id=meter>word</div></main>
+        """)
+    rt.host.doc.log_mutations = true
+    rt.host.o.check_layout = true
+    assert run(mut rt,"var size=()=>meter.getBoundingClientRect().width+'/'+tick.getBoundingClientRect().width; size()") == "30/13"
+    assert run(mut rt,"field.focus({preventScroll:true}); getComputedStyle(meter).fontSize") == "20px"
+    assert run(mut rt,"tick.checked=true; getComputedStyle(meter).paddingLeft") == "7px"
+    assert run(mut rt,"meter.firstChild.data='changed'; size()") == "67/13"
+    assert run(mut rt,"tick.focus({preventScroll:true}); size()") == "67/0"
+    assert run(mut rt,"tick.blur(); tick.checked=false; size()") == "30/13"
+}
+
 test "style invalidation: detached writes and repeated values leave a clean layout reusable" {
     let rt = js.Runtime.new()?
     defer rt.close()

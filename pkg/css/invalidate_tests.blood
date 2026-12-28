@@ -1,5 +1,60 @@
 namespace css
 
+test "interaction flags narrow invalidation without hiding related selectors" {
+    let d = dom.Document.new()
+    let root = d.create_element("main")
+    let field = d.create_element("input")
+    let b = d.create_element("b")
+    d.append(d.root,root)
+    d.append(root,field)
+    d.append(root,b)
+    for _ in 0..32 { d.append(root,d.create_element("i")) }
+    let last = d.at(root).last
+    let e = Engine.new(Media {})
+    e.explaining = true
+    e.set_sheets([parse_sheet("""
+    input:hover ~ i { margin-left:7px }
+    input:active + b { width:21px }
+    main:has(input:hover) i { height:32px }
+    main:focus-within b { height:43px }
+    input:is(:focus-visible) ~ i { width:54px }
+    ""","")])
+    let s = e.style_all(mut d)
+    let _ = e.explain(mut s)
+    d.log_mutations = true
+    d.nodes[field.ix].flags |= dom.F_ACTIVE
+    d.note_state(field,true,dom.F_ACTIVE)
+    e.restyle(mut d,mut s)
+    let (_,tally) = e.explain(mut s)
+    let total:u64 = 0
+    for v in tally { total += v }
+    assert total < 8 && computed_text(s,b,.None,"width") == "21px"
+    d.changes.clear()
+    d.nodes[field.ix].flags |= dom.F_HOVER
+    d.note_state(field,true,dom.F_HOVER)
+    d.nodes[field.ix].flags |= dom.F_FOCUS
+    d.note_state(field,true,dom.F_FOCUS)
+    e.restyle(mut d,mut s)
+    assert computed_text(s,last,.None,"height") == "32px" && computed_text(s,last,.None,"width") == "54px"
+    assert computed_text(s,b,.None,"height") == "43px" && computed_text(s,last,.None,"margin-left") == "7px"
+    d.changes.clear()
+    d.nodes[field.ix].flags |= dom.F_NO_RING
+    d.note_state(field,true,dom.F_NO_RING)
+    e.restyle(mut d,mut s)
+    assert computed_text(s,last,.None,"width") == "auto" && computed_text(s,b,.None,"height") == "43px"
+    d.changes.clear()
+    d.nodes[field.ix].flags &= ~(dom.F_FOCUS | dom.F_NO_RING)
+    d.note_state(field,true,dom.F_FOCUS | dom.F_NO_RING)
+    e.restyle(mut d,mut s)
+    assert computed_text(s,b,.None,"height") == "auto"
+    d.changes.clear()
+    d.nodes[field.ix].flags &= ~(dom.F_ACTIVE | dom.F_HOVER)
+    d.note_state(field)
+    e.restyle(mut d,mut s)
+    assert computed_text(s,last,.None,"margin-left") == "0px"
+    assert computed_text(s,b,.None,"width") == "auto" && computed_text(s,last,.None,"height") == "auto"
+}
+
 test "batched class changes with unrelated relational rules stay local" {
     let d = dom.Document.new()
     let x = d.create_element("div")
@@ -512,7 +567,7 @@ test "a hovered element concerns those inside of it by the name that the rule gi
     // Only the hovered one was matched again.
     assert e.explain(mut st).1 == [0u64,0,0,0,1]
     d.nodes[row.ix].flags |= dom.F_HOVER
-    d.note_state(row,true)
+    d.note_state(row,true,dom.F_HOVER)
     e.restyle(mut d,mut st)
     assert computed_text(st,cell,.None,"width") == "5px"
     d.set_attr(x,base.atom.CLASS,"on")

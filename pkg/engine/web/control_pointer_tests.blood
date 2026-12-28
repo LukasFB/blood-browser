@@ -1,5 +1,48 @@
 namespace web
 
+test "hover leaves an interior offset inside an oversized snap area alone" {
+    let p = input_page("""
+        <style>
+          #port {width:180px;height:100px;overflow:auto;scrollbar-width:none;scroll-snap-type:y mandatory}
+          #area {height:400px;scroll-snap-align:start}
+        </style>
+        <div id=port><div id=area></div></div>
+        """)?
+    defer p.close()
+    assert p.evaluate("port.scrollTop=100;port.scrollTop")? == "100"
+    p.hover_at(60.0,30.0)?
+    assert p.evaluate("area.matches(':hover')")? == "true"
+    assert p.evaluate("port.scrollTop")? == "100"
+}
+
+test "interaction flags keep geometry current inside trusted pointer events" {
+    let p = input_page("""
+        <style>
+          #out {box-sizing:content-box;position:absolute;left:200px;top:10px;width:40px;height:12px;padding:0;border:0}
+          #x:hover + #out {width:50px}
+          #x:active + #out {height:22px}
+          main:focus-within #out {padding-left:3px}
+        </style>
+        <main><button id=x>Open</button><div id=out></div></main>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var btn=document.querySelector('#x'),meter=document.querySelector('#out'),observed=[];
+        for (let type of ['pointerdown','focus','pointerup','click']) {
+            btn.addEventListener(type,event=>{
+                observed.push([type,event.isTrusted,meter.clientWidth,meter.clientHeight].join('/'));
+            });
+        }
+        """)?
+    assert p.evaluate("meter.clientWidth===40 && meter.clientHeight===12")? == "true"
+    p.click_at(60.0,30.0)?
+    assert p.evaluate("""
+        observed.join(' ') === 'pointerdown/true/50/22 focus/true/53/22 pointerup/true/53/12 click/true/53/12'
+        """)? == "true"
+    p.hover_at(600.0,300.0)?
+    assert p.evaluate("document.activeElement===btn && meter.clientWidth===43 && meter.clientHeight===12")? == "true"
+}
+
 test "pointer activation moves focus into a modal without giving its button a keyboard ring" {
     let p = input_page("<button id=x>Open</button><dialog id=d><button id=y>Inside</button></dialog>")?
     defer p.close()

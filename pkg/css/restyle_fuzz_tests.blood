@@ -141,7 +141,7 @@ priv fn rand_edit(mut r: Dice, mut d: dom.Document, mut made: Vec<base.NodeId>) 
         10 => {
             let bit = [dom.F_FOCUS, dom.F_HOVER, dom.F_CHECKED | dom.F_CHECKED_DIRTY, dom.F_CUSTOM_DEFINED][r.roll(4)]
             d.nodes[n.ix].flags ^= bit
-            d.note_state(n)
+            d.note_state(n,false,bit)
         }
         12 | 13 => {
             // Text, then another child of the same list: of a host if there is one, whose slots look at that.
