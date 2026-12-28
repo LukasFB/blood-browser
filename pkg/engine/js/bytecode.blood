@@ -82,6 +82,10 @@ pub struct Site {
     pub inline_offset: u32 = 0
 }
 
+// Outside INVOKE, eight shape IDs can share one inherited accessor.
+// In this mode neither array holds offsets and inline_offset stays zero.
+priv const SHARED_GETTER: u8 = 255
+
 // An accessor hit returns NIL rather than a data address. Its pair is
 // fetched from the current holder slot, never cached by value.
 priv const ACCESS_SLOT: u32 = 0x8000_0000
@@ -92,6 +96,20 @@ priv const DATA_SLOT: u32 = 0x4000_0000
 priv const OWN_ACCESS: u32 = 0x8000_0001
 // Own cache entries are offsets from the cell or its live spill list.
 priv const OVERFLOW_OFFSET: u32 = 0x8000_0000
+
+// Only GET can start sharing. Compound assignments also use the site
+// for PUT, which must invalidate the aliases on a holder change.
+@inline(never)
+priv fn shared_getter_slot(rt: Runtime, site: u32, o: u32) -> u32 {
+    if rt.sites[site].slot != ACCESS_SLOT || rt.sites[site].epoch != rt.epoch ||
+        rt.kind_of(o) != CLASS_HOST || rt.worlds || rt.realm != rt.host.bindings.realm ||
+        (rt.recursion_guard && rt.depth >= rt.native_limit) { return 0 }
+    let shape = rt.shape_of(o)
+    for i in 0u32..4 {
+        if rt.sites[site].shapes[i] == shape || rt.sites[site].slots[i] == shape { return NIL }
+    }
+    0
+}
 
 @inline
 priv fn cached_slot(mut rt: Runtime, site: u32, v: Value, read: bool) -> u32 {
@@ -134,7 +152,7 @@ priv fn ordinary_names(mut rt: Runtime, class: u8, key: Key) -> bool {
     class != CLASS_STATE && !is_exotic(class)
 }
 
-priv fn fill_site(mut rt: Runtime, site: u32, o: Value) {
+priv fn fill_site(mut rt: Runtime, site: u32, o: Value, get: bool = false) {
     let key = rt.sites[site].key
     if key.is_index() { return }
     if !o.is_object() {
@@ -146,9 +164,10 @@ priv fn fill_site(mut rt: Runtime, site: u32, o: Value) {
     let pos = rt.find_prop(shape, key)
     if pos == NIL {
         let typed = key == js.sym.LENGTH && rt.kind_of(o.ix()) == CLASS_TYPED_ARRAY
-        if typed || (key != js.sym.LENGTH && key != js.sym.NAME && key != js.sym.PROTOTYPE) { cache_inherited(mut rt, site, shape, key) }
+        if typed || (key != js.sym.LENGTH && key != js.sym.NAME && key != js.sym.PROTOTYPE) { cache_inherited(mut rt, site, shape, key, get) }
         return
     }
+    if rt.sites[site].watched == SHARED_GETTER { rt.sites[site] = Site { key } }
     let prop = rt.prop_at(shape, pos)
     let s = rt.shapes[shape]
     let offset = if prop.slot < s.inline_slots { 2 + s.hidden.to_u32() + prop.slot }
@@ -234,7 +253,7 @@ priv fn cache_string_method(mut rt: Runtime, site: u32, key: Key) {
 /// Prototype identity is in the shape. Watch every object above the
 /// receiver through the holder for deletes, additions and reconfiguration.
 /// Cache the location, never the method value.
-priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
+priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key, get: bool) {
     let at = rt.shapes[shape].proto
     // The result depends on the receiver and its active frame.
     if key == js.sym.CALLER || key == js.sym.ARGUMENTS { return }
@@ -260,8 +279,21 @@ priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
             let p = rt.prop_at(s, pos)
             if rt.shapes[shape].flags & SF_DICT != 0 { rt.shapes[shape].flags |= SF_CACHED_MISS }
             if rt.sites[site].scratch != 0 { remember_method(mut rt.sites[site], rt.epoch) }
-            rt.sites[site].inherited = shape
             let address = rt.slot_at(at, s, p.slot)
+            if rt.sites[site].scratch == 0 && p.flags & ACCESSOR != 0 {
+                // Both paths were watched through the very same holder slot.
+                // Discard all aliases before changing holder or epoch.
+                if !rt.worlds && rt.shapes[shape].class == CLASS_HOST && rt.sites[site].slot == ACCESS_SLOT &&
+                    rt.sites[site].holder == address && rt.sites[site].epoch == rt.epoch &&
+                    (rt.sites[site].watched == SHARED_GETTER || (get && rt.sites[site].shapes[0] == 0)) {
+                    let i = rt.sites[site].next
+                    let old = rt.sites[site].inherited
+                    if i < 4 { rt.sites[site].shapes[i] = old } else { rt.sites[site].slots[i - 4] = old }
+                    rt.sites[site].next = (i + 1) & 7
+                    rt.sites[site].watched = SHARED_GETTER
+                } else if rt.sites[site].watched == SHARED_GETTER { rt.sites[site] = Site { key } }
+            }
+            rt.sites[site].inherited = shape
             rt.sites[site].holder = address
             rt.sites[site].slot = if p.flags & ACCESSOR != 0 { ACCESS_SLOT } else { DATA_SLOT }
             rt.sites[site].epoch = rt.epoch

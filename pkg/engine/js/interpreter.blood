@@ -758,6 +758,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 let slot = if o.is_object() && rt.sites[c].holder != 0 &&
                     rt.sites[c].inherited == rt.heap[o.ix()].to_u32() && rt.sites[c].epoch == rt.epoch {
                     if rt.sites[c].slot >= ACCESS_SLOT { NIL } else if op == GET { rt.sites[c].holder } else { 0 }
+                } else if rt.sites[c].watched == SHARED_GETTER && o.is_object() {
+                    if op == GET { shared_getter_slot(rt, c, o.ix()) } else { 0 }
                 } else { cached_slot(mut rt, c, o, op == GET) }
                 if slot == NIL {
                     if op == GET && rt.sites[c].key == js.sym.LENGTH {
@@ -785,7 +787,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                             cache_transition(mut rt, c, before, rt.shape_of(o.ix()), k)
                         }
                     }
-                    fill_site(mut rt, c, o)
+                    fill_site(mut rt, c, o, op == GET)
                 }
             }
             CALL | NEW | DIRECT | BARE_CALL | INVOKE => {
