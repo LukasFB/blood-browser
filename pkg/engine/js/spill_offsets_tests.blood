@@ -1,0 +1,51 @@
+namespace js
+
+test "own spill cache follows list growth and descriptor changes" {
+    verify_script("""
+        function read(o){return o.x}
+        function put(o,v){'use strict';o.x=v}
+        let p={x:70}, o=Object.create(p);
+        o.a=1; o.b=2; o.c=3; o.d=4; o.x=5; o.tmp=0; delete o.tmp;
+        let seen=[read(o)]; put(o,6); seen.push(read(o));
+        for(let i=0;i<80;i++)o['k'+i]=i;
+        seen.push(read(o)); put(o,7); seen.push(o.x);
+        Object.defineProperty(o,'x',{get(){return this.a},set(v){this.a=v+1}});
+        put(o,8); seen.push(read(o),o.a);
+        delete o.x; seen.push(read(o));
+        Object.defineProperty(o,'x',{value:12,writable:false});
+        try{put(o,13)}catch(e){seen.push(e.name)}
+        seen.push(read(o)); seen.join(':')
+        """, "5:6:6:7:9:9:70:TypeError:12")?
+    verify_script("""
+        function C(x){this.a=1;this.b=2;this.c=3;this.d=4;this.x=x}
+        function bump(o){return ++o.x}
+        let a=new C(10), b=new C(20);
+        [bump(a),bump(b),bump({x:30}),bump(a),b.x].join(':')
+        """, "11:21:31:12:21")?
+}
+
+test "compound spill writes follow the receiver after coercion" {
+    verify_script("""
+        function Box(n){this.a=1;this.b=2;this.c=3;this.d=4;this.e=5;this.f=n;this.g=7}
+        function add(o,v){'use strict';return o.f+=v}
+        let a=new Box(10), b=new Box(40), small={f:3};
+        let r=[add(a,1),add(b,2),add(small,3),add(a,1)];
+        r.push(add(a,{valueOf(){
+            for(let i=0;i<80;i++) a['k'+i]=i;
+            return add(b,4);
+        }}));
+        r.push(a.f,b.f,small.f,a.e,a.g,a.k79,add(b,1));
+        r.join(':')
+        """, "11:42:6:12:58:58:46:6:5:7:79:47")?
+    verify_script("""
+        function Box(){this.a=1;this.b=2;this.c=3;this.d=4;this.x=10}
+        function bump(o){'use strict';return ++o.x}
+        let a=new Box(), b=new Box(), seen=0;
+        let r=[bump(a),bump(b)];
+        a.x={valueOf(){Object.defineProperty(a,'x',{get(){return 99},set(v){seen=v}});return 20}};
+        r.push(bump(a),seen,a.x,bump(b),b.x);
+        Object.freeze(b);
+        try{bump(b)}catch(e){r.push(e.name)}
+        r.join(':')
+        """, "11:11:21:21:99:12:12:TypeError")?
+}
