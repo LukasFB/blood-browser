@@ -90,6 +90,10 @@ priv fn locator_value(mut rt: js.Runtime, labels: AxLabels, n: base.NodeId, op: 
 
 priv fn locator_read(mut rt: js.Runtime, v: std.json.Value) -> str fails { LocatorError } {
     locator_keys(v, ["executionContextId", "frameId", "steps", "operation", "arg"])?
+    locator_read_value(mut rt, v, "")?
+}
+
+priv fn locator_read_value(mut rt: js.Runtime, v: std.json.Value, query_all: str) -> str fails { LocatorError } {
     let op = locator_string(v, "operation")?
     let many = op is "allTexts" | "allTextContents" | "allInnerTexts" | "allAttributes"
     let info = op is "role" | "accessibleName" | "accessibleDescription" | "accessibleErrorMessage"
@@ -98,7 +102,7 @@ priv fn locator_read(mut rt: js.Runtime, v: std.json.Value) -> str fails { Locat
     let arg = if op is "getAttribute" | "allAttributes" { locator_string(v, "arg")? }
         else if v.get_view("arg").is_some() { fail locator_invalid("Unexpected locator argument") } else { "" }
     let .Some(steps) = v.get_view("steps") else { fail locator_invalid("Missing locator steps") }
-    let result = locator_query(mut rt, steps, info)?
+    let result = locator_query(mut rt, steps, info, query_all)?
     let count = result.nodes.len()
     if op == "count" { return "{\"value\":$count}" }
     if many {
