@@ -105,6 +105,28 @@ test "slots of styles that nothing uses go to new ones, and the others keep thei
     assert st.of_node[nodes[299].ix] == still && computed_text(st,nodes[299],.None,"width") == "299px"
 }
 
+test "unsupported vendor parts never match but their selector lists still work" {
+    let d = dom.Document.new()
+    let root = d.create_element("main")
+    d.append(d.root,root)
+    for i in 0..100 {
+        let n = d.create_element("i")
+        d.set_attr(n,base.atom.STYLE,"margin-left:${i}px")
+        d.append(root,n)
+    }
+    let e = Engine.new(Media {})
+    e.set_sheets([parse_sheet("*::-webkit-scrollbar-thumb,i{margin-right:7px}*::-webkit-scrollbar-thumb:hover{margin-bottom:3px}main::-webkit-scrollbar{width:9px}","")])
+    let st = e.style_all(mut d)
+    let n = d.at(root).first
+    assert computed_text(st,n,.None,"margin-right") == "7px"
+    assert computed_text(st,root,.Scrollbar,"width") == "9px"
+    assert st.pseudos.len() == 1
+    assert e.ask_pseudo(mut d,mut st,n,.Vendor) == NO_STYLE
+    d.remove(n)
+    e.restyle(mut d,mut st)
+    assert st.pseudos.len() == 1 && computed_text(st,d.at(root).first,.None,"margin-right") == "7px"
+}
+
 test "resets make no styles for pseudo-elements that can't show" {
     let d = dom.Document.new()
     let main = d.create_element("main")
