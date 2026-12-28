@@ -46,6 +46,29 @@ test "a text that grows in many pieces doesn't keep a copy of itself for each" {
     assert kept < 300000 && d.changes.len() >= 100
 }
 
+test "discarding a bulk journal releases its storage and preserves detached subtrees" {
+    let d = Document.new()
+    let item = d.create_element("p")
+    let text = d.create_text("kept")
+    d.append(item, text)
+    d.log_mutations = true
+    for _ in 0..4096 {
+        d.append(d.root, item)
+        d.remove(item)
+    }
+    assert d.changes.len() == 8192
+    let version = d.version
+    d.log_restyle()
+    assert d.changes.is_empty() && d.changes.cap() <= 4096 && d.version == version
+    assert !d.is_connected(text) && d.at(text).parent == item && d.text_content(item) == "kept"
+    d.append(d.root, item)
+    assert d.is_connected(text) && d.changes.len() == 1
+    assert d.changes[0] is .Children { added, .. } && added.len() == 1 && added[0] == item
+    let small = d.changes.cap()
+    d.log_restyle()
+    assert d.changes.is_empty() && d.changes.cap() == small
+}
+
 test "no two node flags share a bit" {
     let seen: u32 = 0
     for f in [F_SHADOW_ROOT, F_SHADOW_CLOSED, F_SCRIPT_STARTED, F_PARSER_INSERTED, F_HOVER, F_FOCUS, F_ACTIVE, F_CHECKED, F_CHECKED_DIRTY,
