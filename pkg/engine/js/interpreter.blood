@@ -297,6 +297,19 @@ priv fn unwind_frames(mut rt: Runtime, depth: u64, handler: u64) -> Value fails 
     UNDEFINED
 }
 
+/// A miss leaves at the first undefined slot; the compiler fills every
+/// unused target with the default PC. Keep string comparison for collisions
+/// and for different heap cells that hold the same text.
+@inline(never)
+priv fn probe_string_cases(mut rt: Runtime, x: Value, first: u32, width: u32, slot: u32) -> u32 {
+    let i = slot
+    loop {
+        let label = rt.consts[first + i]
+        if label.is_undefined() || rt.str_eq(x, label) { return i }
+        i = (i + 1) & (width - 1)
+    }
+}
+
 /// Register and PC offsets are VM-generated, bounded by the stack and
 /// code buffers; keep indexing checked but don't separately trap on
 /// address arithmetic. JS integer calculations below widen before use.
@@ -552,6 +565,38 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         rt.frames[fi].pc = pc
                         if binary(mut rt, 18, left, right)? == TRUE { pc = b }
                     }
+                    continue
+                }
+                if (ins >> 8) & 255 == CASE_TABLE {
+                    // Unsigned distance wraps below the lower bound. Slot c is the miss.
+                    let x = rt.stack[dst]
+                    let index = c
+                    if x.is_int() { index = x.ix() - b }
+                    else if x.is_double() {
+                        let d = x.as_num()
+                        let i = d.to_i32()
+                        if i.to_f64() == d { index = i.to_u32() - b }
+                    }
+                    pc = rt.code[pc + std.num.min(index, c)]
+                    continue
+                }
+                if (ins >> 8) & 255 == STRING_CASES {
+                    let x = rt.stack[dst]
+                    let index = c
+                    if x.is_string() {
+                        let head = rt.heap[x.ix()]
+                        if head.to_u32() <= (ins >> 16) {
+                            // Only a flat string can already have a hash in word one.
+                            let hash = if head & HF_ROPE == 0 { (rt.heap[x.ix() + 1] >> 32).to_u32() } else { 0 }
+                            if hash == 0 { hash = rt.str_hash(x) }
+                            index = hash & (c - 1)
+                            let label = rt.consts[b + index]
+                            if label.bits != x.bits && !label.is_undefined() {
+                                index = probe_string_cases(mut rt, x, b, c, index)
+                            }
+                        }
+                    }
+                    pc = rt.code[pc + index]
                     continue
                 }
                 if (ins >> 8) & 255 == SWITCH {
