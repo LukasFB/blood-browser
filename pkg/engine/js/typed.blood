@@ -130,10 +130,16 @@ priv fn new_buffer(mut rt: Runtime, proto: Value, size: u64, max: Value, shared:
     o
 }
 
+priv fn release_buffer_bytes(mut rt: Runtime, bytes: u64) {
+    rt.buffer_bytes -= bytes
+    release_charge(mut rt, bytes)
+}
+
 priv fn detach_buffer(mut rt: Runtime, o: Value) {
     if detached(rt, o) { return }
     let i = rt.hidden(o, 0).ix()
-    rt.buffer_bytes -= rt.buffers[i].len()
+    let bytes = rt.buffers[i].len()
+    release_buffer_bytes(mut rt, bytes)
     rt.buffers[i] = []
     rt.free_buffers.push(i)
     rt.set_hidden(o, 0, Value.int(-1))
@@ -233,7 +239,7 @@ priv fn buffer_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } 
         let i = rt.hidden(o, 0).ix()
         if size <= old {
             rt.buffers[i].truncate(size)
-            rt.buffer_bytes -= old - size
+            release_buffer_bytes(mut rt, old - size)
         } else {
             check_buffer_size(mut rt, size - old)?
             rt.buffers[i].reserve_u8(size - old)
