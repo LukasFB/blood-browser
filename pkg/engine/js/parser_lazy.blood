@@ -265,6 +265,15 @@ pub fn forget(mut t: js.ast.Program, move u: Undo) {
     }
     for c in u.classes { t.classes[c.0.to_u64()].heritage = c.1 }
     for m in u.members { t.members[m.0.to_u64()].key = m.1 }
+    // After shed, only the empty list predates this replay. A single
+    // large function can leave megabytes of scratch space that later
+    // collections skip because nodes is empty. Keep small arenas for reuse.
+    if u.nodes == 0 && u.lists == 1 && u.nums == 0 && t.nodes.cap() >= 65_536 {
+        t.nodes = []
+        t.lists = [0]
+        t.nums = []
+        return
+    }
     t.nodes.truncate(u.nodes)
     t.lists.truncate(u.lists)
     t.nums.truncate(u.nums)
