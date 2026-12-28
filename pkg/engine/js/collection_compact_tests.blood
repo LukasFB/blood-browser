@@ -1,0 +1,65 @@
+namespace js
+
+test "text stays in place at one MiB unless the heap limit requires compaction" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let bytes = rt.latin.len() + rt.wide.len() * 2
+    let padding: Vec<u8> = Vec.filled(1_048_576u64 - bytes - 8, 'x')
+    let _ = rt.str_latin1(padding)
+    let held = rt.str("abcd")
+    let wide = rt.str("αβ")
+    let _ = rt.root(held)
+    let _ = rt.root(wide)
+    let off = rt.chars(held).off
+    rt.set_heap_limit(4_194_304)
+    rt.collect()
+    assert rt.latin.len() + rt.wide.len() * 2 == 1_048_576
+    assert rt.chars(held).off == off
+    assert rt.live_chars.is_empty() && rt.live_wide.is_empty()
+    rt.set_heap_limit(4_194_300)
+    rt.collect()
+    assert rt.chars(held).off < off
+    assert rt.to_utf8(held) == "abcd" && rt.to_utf8(wide) == "αβ"
+}
+
+test "partial text compaction preserves extensions across both pinned prefixes and moves overlapping slices" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let padding: Vec<u8> = Vec.filled(1_048_576, 'x')
+    let _ = rt.str_latin1(padding)
+    let a = rt.str("abcd")
+    let b = rt.str("αβγδ")
+    let latin = rt.latin.len()
+    let wide = rt.wide.len()
+    rt.no_gc += 1
+    let before = enter(mut rt)
+    let bang = rt.str_unit(33)
+    let x = rt.concat(a, bang)?
+    let y = rt.concat(b, bang)?
+    let pinned = rt.substring(a, 1, 4)
+    let _ = rt.str("garbage")
+    let _ = rt.str("消去")
+    let s = rt.str("0123456789")
+    let left = rt.substring(s, 1, 6)
+    let right = rt.substring(s, 4, 9)
+    let t = rt.str("零一二三四五六七八九")
+    let wleft = rt.substring(t, 1, 6)
+    let wright = rt.substring(t, 4, 9)
+    let hash = rt.str_hash(wright)
+    for v in [x, y, pinned, left, right, wleft, wright] { let _ = rt.root(v) }
+    rt.collect_young()
+    assert rt.live_chars.len() == 3 && rt.live_wide.len() == 3
+    assert rt.latin.len() == latin + 9 && rt.wide.len() == wide + 9
+    assert rt.chars(pinned).off.to_u64() == latin - 3
+    assert rt.chars(left).off.to_u64() == latin + 1 && rt.chars(right).off.to_u64() == latin + 4
+    assert rt.chars(wleft).off.to_u64() == wide + 1 && rt.chars(wright).off.to_u64() == wide + 4
+    assert rt.to_utf8(x) == "abcd!" && rt.to_utf8(y) == "αβγδ!"
+    assert rt.to_utf8(left) == "12345" && rt.to_utf8(right) == "45678"
+    assert rt.to_utf8(wleft) == "一二三四五" && rt.to_utf8(wright) == "四五六七八"
+    assert (rt.word(wright.ix() + 1) >> 32).to_u32() == hash
+    leave(mut rt, before)
+    rt.no_gc -= 1
+    rt.collect()
+    assert rt.latin.len() < latin && rt.to_utf8(pinned) == "bcd"
+    assert rt.to_utf8(x) == "abcd!" && rt.to_utf8(y) == "αβγδ!"
+}
