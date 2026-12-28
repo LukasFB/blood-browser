@@ -676,3 +676,9 @@ priv fn mask_box(mut p: Painter,mut db: fonts.FontDb,v: View,b: u32,s: css.Compu
     paint_layers(mut p,mut db,v,s.mask_layers,BgBox { r,border,padding: v.tree.boxes[b].padding,shape: radii(v.css,s,r,r) })
     p.c.pop_layer()
 }
+
+pub fn Cache.decoded_capacity_bytes(cache: Cache) -> u64 {
+    let n: u64 = 0
+    for bitmap in cache.decoded.values_view() { n += bitmap.px.cap() }
+    n
+}

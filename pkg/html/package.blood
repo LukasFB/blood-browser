@@ -1,2 +1,3 @@
 /// HTML: byte-stream decoding, the tokenizer, tree construction and serialization.
-Package { name: "html", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "xml", source: .Blood }] }
+// The HTTP dependency also provides a package and namespace named html.
+Package { name: "browser_html", caps: [], deps: [Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "xml", source: .Blood }] }

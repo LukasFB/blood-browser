@@ -13,9 +13,12 @@ cat >"$bin/blood" <<'STUB'
 #!/bin/sh
 set -eu
 case "$1" in
-    --version) echo "blood 0.0.21 (mode test)" ;;
+    --version) echo "blood 0.0.24 (mode test)" ;;
     pkg) test "$2" = fetch ;;
-    build) test "$2" = app.main; test "$3" = -o; printf '%s\n' "${BLOOD_QUERY_V2_COLD:-unset}" >"$4" ;;
+    build)
+        test "$2" = app.main; test "$3" = -o
+        # The installer runs the staged program before moving it into place.
+        printf '%s\n' '#!/bin/sh' 'test "$1" = version || exit 1' "echo ${BLOOD_QUERY_V2_COLD:-unset}" >"$4" ;;
     *) exit 88 ;;
 esac
 STUB
@@ -25,7 +28,7 @@ chmod +x "$bin"/*
 unset BLOOD_QUERY_V2_COLD BLOOD_OBJ_CACHE
 mode() {
     ./install.sh build >/dev/null || return 1
-    cat "$PREFIX/bin/blood-browser"
+    "$PREFIX/bin/blood-browser" version
 }
 export CPUS=4
 test "$(mode)" = unset
