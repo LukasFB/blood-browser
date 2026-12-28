@@ -28,3 +28,33 @@ test "inline collection stores no unshaped run state" {
     assert t.lines.len() == 1
     assert std.text.from_utf8_lossy(t.text.view_of()) == "abc def"
 }
+
+test "a structural rebuild releases the old solution before preparing text" {
+    let p = page()
+    let root = add(mut p,0,style(.Block))
+    for _ in 0..128 {
+        let b = add(mut p,root,style(.Block))
+        let _ = words(mut p,b,"word")
+    }
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:400.0,h:300.0 },retain:true }
+    let old = run(p.doc,p.s,mut db,p.images,o)
+    let t = run(p.doc,p.s,mut db,p.images,o)
+    let _ = add(mut p,root,sized(20.0,12.0))
+    let full = run(p.doc,p.s,mut db,p.images,o)
+    t.relayout(p.doc,p.s,mut db,p.images,o)
+    assert t.reused_text == 128 && t.matches_layout(full)
+
+    // Inspect the overlap at the handoff, before solve_tree drops its context.
+    let c = revive(mut full,p.s)
+    c.previous = std.mem.take(mut old.retained)
+    c.previous[0].source = std.mem.replace(mut old.text,std.bytes.Bytes.new())
+    for loan in c.previous[0].loans {
+        c.previous[0].runs[loan.0].glyphs = std.mem.take(mut old.runs[loan.1].glyphs)
+    }
+    c.old.push(move old)
+    index_previous(mut c)
+    assert c.previous[0].solved.w.cap() < 128 && c.previous[0].shared.ls.cap() < 128
+    assert c.old[0].lines.cap() < 128 && c.old[0].frags.cap() < 128 && c.old[0].runs.cap() < 128
+    assert c.previous[0].ifcs.len() == 128 && c.old_ifcs.len() == c.old[0].boxes.len()
+}
