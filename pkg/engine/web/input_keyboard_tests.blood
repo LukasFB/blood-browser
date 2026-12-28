@@ -23,6 +23,25 @@ test "input: Chrome key order, cancelable beforeinput, value and caret" {
     assert p.evaluate("el.value")? == "\"z\""
 }
 
+test "input: Tab continues from a field blurred by its keydown listener" {
+    let p = input_page("<button id=before>Before</button><input id=field><input id=after>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    var field=document.querySelector('#field');
+    field.onkeydown=e=>{ if(e.key==='Tab')field.blur() };
+    field.focus();
+    """)?
+    let .Some(heap) = p.open_heap(0) else { assert false; return }
+    let tab = Key { key: "Tab", code: "Tab", vk: 9 }
+    user_key_down(mut p.runtimes[heap.ix], tab, true)
+    user_key_up(mut p.runtimes[heap.ix], tab)
+    p.close_heap(heap)
+    assert p.evaluate("document.activeElement.id==='after'")? == "true"
+    let _ = p.evaluate("field.focus()")?
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement.id==='before'")? == "true"
+}
+
 test "input: Tab order, Enter submits and Escape cancels a dialog" {
     let p = input_page("<dialog open closedby=closerequest><form><input id=x tabindex=2><button tabindex=1>Go</button></form></dialog>")?
     defer p.close()
