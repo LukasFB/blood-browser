@@ -231,7 +231,17 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
         if !info.ctor { fail rt.type_error("Not a constructor") }
         let p = rt.get(target, js.sym.PROTOTYPE)?
         if !p.is_object() { p = default_prototype(mut rt, target, P_OBJECT)? }
-        this = new_instance(mut rt, p, f, info.slots.to_u32(), target)
+        let proto = if p.is_object() { p.ix() } else { 0 }
+        let slots = info.slots.to_u32()
+        if kind is .Normal && slots > 4 && proto != 0 {
+            // A plain constructor prototype normally has just its writable constructor.
+            // Other chains or descriptors may intercept stores. This only sizes the cell.
+            let id = rt.shape_of(proto)
+            let s = rt.shapes[id]
+            if s.class != CLASS_OBJECT || s.proto != rt.proto(P_OBJECT).ix() || s.count > 1 ||
+                (s.count == 1 && rt.prop_at(id, 0).flags & WRITABLE == 0) { slots = 4 }
+        }
+        this = new_instance(mut rt, p, f, slots, target)
     } else if kind is .Arrow {
         // Lexically resolved this uses the captured binding. The register
         // fallback in an arrow belongs to the enclosing script or module.
@@ -836,7 +846,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 // An own spill follows the receiver's current list. Leave the
                 // common inline hit above independent of the extra load.
                 let slot = if o.is_object() && rt.sites[c].slots[0] & OVERFLOW_OFFSET != 0 &&
-                    rt.sites[c].watched & 1 == 0 && rt.sites[c].shapes[0] == rt.heap[o.ix()].to_u32() {
+                    rt.sites[c].watched & 1 == 0 && (op == GET || rt.sites[c].watched & 16 == 0) &&
+                    rt.sites[c].shapes[0] == rt.heap[o.ix()].to_u32() {
                     let list = (rt.heap[o.ix() + 1] >> 32).to_u32()
                     list + (rt.sites[c].slots[0] & ~OVERFLOW_OFFSET)
                 } else if o.is_object() && rt.sites[c].holder != 0 &&
