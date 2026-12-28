@@ -933,8 +933,22 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
         return
     }
     styles.asked_for.clear()
-    let swept = crowded(e,styles)
-    if swept { reuse_slots(mut e,mut styles) }
+    // A replacement can outgrow the mutation log. When the added nodes
+    // could exhaust the remaining slots, reclaim detached trees before
+    // styling their replacements. The usual sweep still runs afterwards.
+    let additions = doc.nodes.len().saturating_sub(styles.of_node.len())
+    let spare = styles.free.len() + (styles.pool.cap() - styles.pool.len())
+    let released = false
+    if !logged && !inline && additions > spare {
+        for i in 0..styles.of_node.len() {
+            if styles.of_node[i] == NO_STYLE { continue }
+            let n = base.NodeId { ix:i.to_u32() }
+            if doc.at(n).parent.is_none() && outer_host(doc,n).is_none() {
+                forget(mut styles,doc,n,0)
+                released = true
+            }
+        }
+    }
     // The prints don't say in which order the sheets are, and one that comes back can have another place.
     // Rules kept for animations go by the number of their sheet, which may be another one now.
     if from_sheets { styles.made.clear(); styles.base_prints.clear(); styles.hits_of.clear() }
@@ -959,7 +973,21 @@ pub fn Engine.restyle(mut e: Engine, mut doc: dom.Document, mut styles: Styles) 
     grow(mut styles,doc)
     for i in first..doc.changes.len() {
         let .Children { removed,.. } = doc.changes[i] else { continue }
-        for old in removed { if outer_host(doc,old).is_none() { forget(mut styles,doc,old,0) } }
+        for old in removed {
+            if outer_host(doc,old).is_some() { continue }
+            if additions > spare && styles.of_node[old.ix] != NO_STYLE { released = true }
+            forget(mut styles,doc,old,0)
+        }
+    }
+    // Logged replacements can exhaust the pool too. Mark live slots only
+    // after dropping the detached nodes and before styling their successors.
+    let swept = released || crowded(e,styles)
+    if swept { reuse_slots(mut e,mut styles) }
+    else if !known && (delta > spare || additions > spare) {
+        // Earlier edits can leave dead styles even when no nodes were removed.
+        // Only look for those. The current styles must survive the walk
+        // for before-change transition values.
+        reuse_slots(mut e,mut styles,true)
     }
     // One element, changed by nothing but style and class, whose boxes layout may keep.
     let count = plan.roots.len() + plan.alone.len()

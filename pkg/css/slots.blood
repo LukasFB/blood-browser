@@ -27,7 +27,7 @@ priv fn reach(st:Styles, mut live:Vec<bool>, mut todo:Vec<u32>, id:u32) {
 }
 
 /// Free the slots of styles that nothing uses. To the caches of layout this is another pool.
-priv fn reuse_slots(mut e:Engine, mut st:Styles) {
+priv fn reuse_slots(mut e:Engine, mut st:Styles, only_if_more: bool = false) {
     let live:Vec<bool> = Vec.filled(st.pool.len(),false)
     let todo:Vec<u32> = []
     // The anonymous viewport.
@@ -36,11 +36,19 @@ priv fn reuse_slots(mut e:Engine, mut st:Styles) {
     for key in st.pseudos.keys_view() { if st.pseudos.lookup(key) is .Some(id) { reach(st,mut live,mut todo,id) } }
     for key in st.bases.keys_view() { if st.bases.lookup(key) is .Some(id) { reach(st,mut live,mut todo,id) } }
     let bases:view Map<(u32,Pseudo),u32> = st.bases
-    st.base_prints.retain { n, _kept => bases.contains((n,Pseudo.None)) }
     for n in st.base_prints.keys_view() {
+        if !bases.contains((n,Pseudo.None)) { continue }
         let ids = if st.base_prints.get_view(n) is .Some(kept) { [kept.raw.parent,kept.raw.var_source,kept.raw.var_parent] } else { [NO_STYLE; 3] }
         for id in ids { reach(st,mut live,mut todo,id) }
     }
+    // A large batch can leave every style live. Keep the epoch and
+    // cached matches if there are no additional slots to give away.
+    if only_if_more {
+        let available:u64 = 0
+        for used in live { if !used { available += 1 } }
+        if available <= st.free.len() { return }
+    }
+    st.base_prints.retain { n, _kept => bases.contains((n,Pseudo.None)) }
     let texts:Vec<bool> = Vec.filled(st.texts.len(),false)
     texts[0] = true
     if st.root_face < texts.len() { texts[st.root_face] = true }
