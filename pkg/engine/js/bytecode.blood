@@ -892,9 +892,12 @@ priv fn pattern(mut b: Builder, u: Unit, id: u32, value: u32, init: bool) {
         }
         .PatObject => {
             b.emit(COERCIBLE, value, 0, 0)
-            let used = b.reg()
-            b.emit(ARRAY, used, 0, 0)
-            for x in u.tree.list(n.a) {
+            // Only a trailing rest property needs the list of excluded keys.
+            let items = u.tree.list(n.a)
+            let rest = !items.is_empty() && (u.tree.nodes[items[items.len() - 1]].op is .PatRest)
+            let used = if rest { b.reg() } else { NIL }
+            if rest { b.emit(ARRAY, used, 0, 0) }
+            for x in items {
                 let item = u.tree.nodes[x]
                 let r = b.reg()
                 if item.op is .PatRest {
@@ -904,7 +907,7 @@ priv fn pattern(mut b: Builder, u: Unit, id: u32, value: u32, init: bool) {
                     let k = b.reg()
                     expr(mut b, u, item.a, k)
                     b.emit(TO_KEY, k, k, 0)
-                    b.emit(APPEND, used, k, 0)
+                    if rest { b.emit(APPEND, used, k, 0) }
                     let prop = u.tree.nodes[item.b]
                     let target = if prop.op is .PatDefault { prop.a } else { item.b }
                     if u.tree.nodes[target].op is .PatArray | .PatObject {
