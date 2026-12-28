@@ -145,3 +145,34 @@ const layout = `<div id="hidden" style="visibility:hidden"><b id="visible" style
 <span id="transparent" style="opacity:0">Transparent</span>`;
 probe(layout, 'visibility uses layout, independent from ARIA', css('[id]'), filter({ visible: true }));
 probe(layout, 'non-visible nodes', css('[id]:not(:visible)'));
+
+// Distances, ties and overlapping boxes are independent of font metrics.
+const positions = `<style>
+  body { margin: 0 }
+  main > * { position: absolute; width: 20px; height: 20px }
+</style>
+<main id="panel">
+  <i id="center" style="left:100px;top:100px"></i>
+  <b id="far" style="left:200px;top:100px"></b>
+  <b id="left" style="left:70px;top:100px"></b>
+  <b id="top" style="left:110px;top:75px"></b>
+  <b id="bottom" style="left:90px;top:125px"></b>
+  <b id="edge" style="left:120px;top:100px"></b>
+  <b id="diagonal" style="left:130px;top:140px"></b>
+  <b id="adjacent" style="left:130px;top:100px"></b>
+  <b id="overlap" style="left:104px;top:100px"></b>
+  <b id="tied" style="left:130px;top:100px"></b>
+  <i id="other" title="a, b" style="left:224px;top:100px"></i>
+</main>`;
+for (const value of [
+  ...['above', 'below', 'left-of', 'right-of', 'near'].flatMap(op => [
+    'b:' + op + '(#center)', 'b:' + op + '(#center, 10)', 'b:' + op + '(#center, 0)',
+  ]),
+  'b:near(#center, #other)', 'b:near([title="a, b"], 4)', 'b:near(#center, 9.5)',
+  'b:near(:is(#center, #other), 5)', 'b:near(#absent)', 'i:near(#center)',
+  ':nth-match(b:right-of(#center), 2)', 'b:near(#center):not(#edge)', 'b:not(:near(#center))',
+  'b:right-of(#center):left-of(#other)', 'b:near(#center), b:near(#other)',
+  'main:has(b:above(#center, 5))', 'b:is(:near(#center), #far)', 'b:near(#other):visible',
+]) probe(positions, 'layout ' + value, css(value));
+probe(positions, 'layout relative to element', css('main'), css('b:near(#center)'));
+probe(positions, 'a geometric query starts fresh in a filter', css('main'), filter({ has: [css('b:near(#center)')] }));

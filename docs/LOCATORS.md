@@ -94,8 +94,16 @@ CSS accepts selector lists, `:scope`, relative combinators, `:visible`,
 with `:has`, `:is`, `:where` or `:not`. For example, use
 `li:has-text("Large") > button:visible`. Use `:light(…)` to query the
 light tree or `:nth-match(…, 2)` to take the second result. These can be
-nested, as in `button:is(:nth-match(button, 1), #other)`. Geometric
-selectors such as `:near` and custom script engines are outside this version.
+nested, as in `button:is(:nth-match(button, 1), #other)`. Custom script
+engines remain the client's responsibility.
+
+The spatial selectors `:near`, `:above`, `:below`, `:left-of` and `:right-of`
+use the current bounding boxes and return closer matches first. An optional
+last argument limits the distance in CSS pixels. For example,
+`button:right-of(label, 30)` looks for buttons up to 30 pixels to the
+right of a label. `:near` defaults to 50 pixels. Ties keep their original
+order. A comma-separated selector list still produces a union in document
+order. Prefer semantic locators when the layout may change.
 
 ## Results
 
