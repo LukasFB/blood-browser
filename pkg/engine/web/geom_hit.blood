@@ -6,12 +6,26 @@ namespace web
 /// Something at the point. Later ones are painted over earlier ones.
 @derive(Copy)
 priv struct Hit { box: u32, frag: u32 }
+/// Keep only the geometric walk. Visibility, slot retargeting and SVG
+/// shape testing still run for each consumer of the same point.
+@derive(Copy, Eq)
+priv struct HitKey {
+    point: base.Point
+    scroll: base.Point
+    moves: u64
+    pass: u64
+    version: u64
+}
+priv struct HitRead { key: HitKey, hits: Vec<Hit> }
+
 priv struct HitWalk {
     /// The point in the coordinates `at` uses for the layer being walked.
     x: f32
     y: f32
     /// Top left of every border box from the page's corner, scrolled, without transforms.
     at: Vec<base.Point>
+    /// Paint classification and the clip result for descendants at this point.
+    layers: Vec<u8>
     out: Vec<Hit>
     /// What each inline layer has in lines: the block of the line and the fragment.
     inlines: Vec<Vec<(u32, u32)>>
@@ -19,6 +33,10 @@ priv struct HitWalk {
     within: Vec<u32>
 }
 priv const NO_BOX: u32 = layout.NONE
+priv const HIT_CONTENT: u8 = 1
+priv const HIT_LAYER: u8 = 2
+priv const HIT_CLEAR: u8 = 4
+priv const HIT_CLIPPED: u8 = 8
 
 priv fn box_style(h: Host, b: u32) -> u32 { h.view.tree.boxes[b].style }
 priv fn hit_inert(h: Host, b: u32) -> bool {
@@ -80,12 +98,12 @@ priv fn level_of(h: Host, b: u32) -> i32 {
 }
 
 /// The layers below `top` that `top`'s context orders, in tree order.
-priv fn layers_in(h: Host, top: u32) -> Vec<(i32, u32)> {
+priv fn layers_in(h: Host, top: u32, layers: Vec<u8>) -> Vec<(i32, u32)> {
     let out: Vec<(i32, u32)> = []
     let b = h.view.tree.boxes[top].first
     while b != NO_BOX {
         let deeper = true
-        if is_layer(h, b) {
+        if layers[b] & HIT_LAYER != 0 {
             if !in_top_layer(h,b) && !(h.view.tree.boxes[b].pseudo is .Backdrop) { out.push((level_of(h,b),b)) }
             if is_context(h, b) { deeper = false }
         }
@@ -106,45 +124,61 @@ priv fn layers_in(h: Host, top: u32) -> Vec<(i32, u32)> {
 priv fn walk_layer(h: Host, b: u32, cx: f32, cy: f32, mut w: HitWalk, depth: u32) {
     if depth > layout.MAX_DEPTH { return }
     let context = is_context(h, b)
-    // The point as this layer's own coordinates see it.
-    let m = box_matrix(h, b, NO_BOX)
-    let det = m.a * m.d - m.b * m.c
-    let seen = det != 0.0 && det.is_finite() && layer_shown(h, b, cx, cy)
+    // Overflow clips descendants, not the layer's own border box.
+    let seen = b == 0 || origins_shown(h, h.view.tree.boxes[b].origin, cx, cy, mut w.layers)
     let lx: f32 = 0.0
     let ly: f32 = 0.0
     if seen {
-        let px = cx - m.e
-        let py = cy - m.f
-        lx = (m.d * px - m.c * py) / det + w.at[b].x
-        ly = (m.a * py - m.b * px) / det + w.at[b].y
+        if local_point(h, b, cx, cy) is .Some(p) {
+            let box = h.view.tree.boxes[b]
+            if b != 0 && h.view.styles.position_clip(box.style,box.w,box.h) is .Some(r) && !r.contains(p.x,p.y) { seen = false }
+            lx = p.x + w.at[b].x
+            ly = p.y + w.at[b].y
+        } else { seen = false }
     }
-    let kids = if context { layers_in(h, b) } else { [] }
+    let kids = if context { layers_in(h, b, w.layers) } else { [] }
     if seen { w.x = lx; w.y = ly; hit_box(h, b, mut w) }
     for k in kids { if k.0 < 0 { walk_layer(h, k.1, cx, cy, mut w, depth + 1) } }
     if seen { w.x = lx; w.y = ly; walk_content(h, b, mut w, depth + 1) }
     for k in kids { if k.0 >= 0 { walk_layer(h, k.1, cx, cy, mut w, depth + 1) } }
 }
-/// Whether no clip between a layer and the viewport hides the point.
-priv fn layer_shown(h: Host, b: u32, cx: f32, cy: f32) -> bool {
-    let at = b
+priv fn local_point(h: Host, b: u32, cx: f32, cy: f32) -> Option<base.Point> {
+    let m = box_matrix(h, b, NO_BOX)
+    let det = m.a * m.d - m.b * m.c
+    if det == 0.0 || !det.is_finite() { return .None }
+    let px = cx - m.e
+    let py = cy - m.f
+    .Some(base.Point { x: (m.d * px - m.c * py) / det, y: (m.a * py - m.b * px) / det })
+}
+
+/// For this viewport point, remember the conjunction from each visited
+/// origin outwards. Stop at a failed clip, leaving origins above it alone.
+priv fn origins_shown(h: Host, start: u32, cx: f32, cy: f32, mut layers: Vec<u8>) -> bool {
+    let at = start
+    let result = HIT_CLEAR
     while at != NO_BOX && at != 0 {
+        let known = layers[at] & (HIT_CLEAR | HIT_CLIPPED)
+        if known != 0 { result = known; break }
         let box = h.view.tree.boxes[at]
         let crop = h.view.styles.position_clip(box.style,box.w,box.h)
-        let overflow = at != b && clips(h,at)
+        let overflow = clips(h,at)
         if overflow || crop.is_some() {
-            let m = box_matrix(h, at, NO_BOX)
-            let det = m.a * m.d - m.b * m.c
-            if det == 0.0 || !det.is_finite() { return false }
-            let px = cx - m.e
-            let py = cy - m.f
-            let x = (m.d * px - m.c * py) / det
-            let y = (m.a * py - m.b * px) / det
-            if crop is .Some(r) && !r.contains(x,y) { return false }
-            if overflow && !in_clip(h,at,x,y) { return false }
+            let visible = false
+            if local_point(h,at,cx,cy) is .Some(p) {
+                visible = true
+                if crop is .Some(r) && !r.contains(p.x,p.y) { visible = false }
+                if visible && overflow { visible = in_clip(h,at,p.x,p.y) }
+            }
+            if !visible { result = HIT_CLIPPED; at = box.origin; break }
         }
-        at = h.view.tree.boxes[at].origin
+        at = box.origin
     }
-    true
+    let b = start
+    while b != at {
+        layers[b] |= result
+        b = h.view.tree.boxes[b].origin
+    }
+    result == HIT_CLEAR
 }
 /// A point in a clipping box's own coordinates, rounded corners included. `overflow: clip` can
 /// leave one axis open.
@@ -236,7 +270,7 @@ priv fn walk_content(h: Host, top: u32, mut w: HitWalk, depth: u32) {
         loop {
             let deeper = true
             if b != top {
-                if is_layer(h, b) { deeper = false }
+                if w.layers[b] & HIT_LAYER != 0 { deeper = false }
                 else if floats(h, b) {
                     if phase == 1 { hit_box(h, b, mut w); walk_content(h, b, mut w, depth + 1) }
                     deeper = false
@@ -252,7 +286,7 @@ priv fn walk_content(h: Host, top: u32, mut w: HitWalk, depth: u32) {
                 else if phase == 0 { hit_box(h, b, mut w) }
                 if deeper && blocked_here(h, b, w) { deeper = false }
             }
-            if phase == 2 && b == top && h.view.tree.boxes[b].kind is .Inline && is_layer(h, b) {
+            if phase == 2 && b == top && h.view.tree.boxes[b].kind is .Inline && w.layers[b] & HIT_LAYER != 0 {
                 for x in std.mem.take(mut w.inlines[w.within[b]]) { walk_frag(h, x.0, x.1, from, mut w, depth) }
             } else if phase == 2 && (deeper || b == top) { walk_lines(h, b, from, mut w, depth) }
             if deeper && h.view.tree.boxes[b].first != NO_BOX { b = h.view.tree.boxes[b].first; continue }
@@ -272,7 +306,7 @@ priv fn sort_inlines(h: Host, mut w: HitWalk) {
     let n = h.view.tree.boxes.len().to_u32()
     let own: Map<u32, u32> = Map.new()
     for b in 0..n {
-        if h.view.tree.boxes[b].kind is .Inline && is_layer(h, b) { own.insert(b, w.inlines.len().to_u32()); w.inlines.push([]) }
+        if h.view.tree.boxes[b].kind is .Inline && w.layers[b] & HIT_LAYER != 0 { own.insert(b, w.inlines.len().to_u32()); w.inlines.push([]) }
     }
     if own.is_empty() { return }
     w.within = Vec.filled(n.to_u64(), NO_BOX)
@@ -310,7 +344,7 @@ priv fn walk_lines(h: Host, b: u32, from: u64, mut w: HitWalk, depth: u32) {
 priv fn walk_frag(h: Host, b: u32, k: u32, from: u64, mut w: HitWalk, depth: u32) {
     let f = h.view.tree.frags[k]
     let kind = h.view.tree.boxes[f.box].kind
-    if !(kind is .Inline) && is_layer(h, f.box) { return }
+    if !(kind is .Inline) && w.layers[f.box] & HIT_LAYER != 0 { return }
     if !(kind is .Inline | .Text | .Break | .WordBreak) {
         hit_box(h, f.box, mut w)
         walk_content(h, f.box, mut w, depth + 1)
@@ -335,13 +369,27 @@ priv fn walk_frag(h: Host, b: u32, k: u32, from: u64, mut w: HitWalk, depth: u32
 priv fn hits_at(mut h: Host, x: f32, y: f32) -> Vec<Hit> {
     h.layout_for("hit")
     if h.view.tree.boxes.is_empty() { return [] }
+    // moves covers full solves and scrolling, style_pass also covers
+    // in-place patches. Page input can move the viewport directly.
+    let key = HitKey { point: base.Point { x, y }, scroll: h.view.scroll,
+        moves: h.cssom.moves, pass: h.view.style_pass, version: h.doc.version }
+    if h.view.last_hit is .Some(read) && read.key == key { return read.hits.clone() }
     let n = h.view.tree.boxes.len().to_u32()
     let at: Vec<base.Point> = Vec.filled(n.to_u64(), base.Point { x: 0.0, y: 0.0 })
-    let done: Vec<bool> = Vec.filled(n.to_u64(), false)
+    let has_inline_layer = false
+    // Zero doubles as "origin not visited yet".
+    let layers: Vec<u8> = Vec.filled(n.to_u64(), 0)
     let chain: Vec<u32> = []
     for i in 0..n {
         let b = i
-        while b != NO_BOX && !done[b] { done[b] = true; chain.push(b); b = h.view.tree.boxes[b].origin }
+        while b != NO_BOX && layers[b] == 0 {
+            if is_layer(h, b) {
+                layers[b] = HIT_LAYER
+                if h.view.tree.boxes[b].kind is .Inline { has_inline_layer = true }
+            } else { layers[b] = HIT_CONTENT }
+            chain.push(b)
+            b = h.view.tree.boxes[b].origin
+        }
         while (try chain.pop()).ok() is .Some(c) {
             let o = h.view.tree.boxes[c].origin
             let p = base.Point { x: h.view.tree.boxes[c].x, y: h.view.tree.boxes[c].y }
@@ -349,8 +397,8 @@ priv fn hits_at(mut h: Host, x: f32, y: f32) -> Vec<Hit> {
             at[c] = p
         }
     }
-    let w = HitWalk { x, y, at, out: [], inlines: [], within: [] }
-    sort_inlines(h, mut w)
+    let w = HitWalk { x, y, at, layers, out: [], inlines: [], within: [] }
+    if has_inline_layer { sort_inlines(h, mut w) }
     walk_layer(h, 0, x, y, mut w, 0)
     // Match paint's top layer. The most recent modal makes lower
     // contexts inert; a point on its backdrop targets the dialog.
@@ -365,6 +413,8 @@ priv fn hits_at(mut h: Host, x: f32, y: f32) -> Vec<Hit> {
         }
         walk_layer(h,b,x,y,mut w,0)
     }
+    // A deeply overlapping page shouldn't keep an unbounded extra list.
+    if w.out.len() <= 256 { h.view.last_hit = .Some(HitRead { key, hits: w.out.clone() }) }
     std.mem.take(mut w.out)
 }
 /// The element a box belongs to.

@@ -279,6 +279,7 @@ pub struct View {
     pub styled: bool = false
     pub tree: layout.Tree
     priv inline_reads: InlineReads = InlineReads {}
+    priv last_hit: Option<HitRead> = .None
     priv row_reads: RowReads = RowReads {}
     priv solved: LayoutStamp = LayoutStamp {}
     /// Styles that take part in scroll snapping.
