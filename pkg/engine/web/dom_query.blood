@@ -55,6 +55,11 @@ priv fn simple_ok(d: dom.Document, n: base.NodeId, k: Simple, a: base.Atom) -> b
     }
 }
 
+/// Validate without running a query or throwing away its compiled matcher.
+pub fn validate_selector(mut rt: js.Runtime, text: str) fails { js.Throw } {
+    let _ = compile(mut rt, text)?
+}
+
 /// The CSS matcher takes `d.root` for the document of the tree it looks at: make that true for `n`.
 priv fn enter_tree(mut d: dom.Document, n: base.NodeId) -> base.NodeId {
     let back = d.root
