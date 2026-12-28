@@ -50,7 +50,7 @@ pub fn Page.can_park(p: Page) -> bool {
     let used: u64 = 0
     for i in 0..p.runtimes.len_linear() {
         if p.runtimes[i].host.events.hears("unload") || p.runtimes[i].out_of_memory { return false }
-        used += p.runtimes[i].live_bytes
+        used += p.runtimes[i].live_bytes + p.runtimes[i].debt
         if used > 64 * 1024 * 1024 { return false }
     }
     true

@@ -187,6 +187,14 @@ priv fn release_syntax(mut rt: Runtime, bytes: u64) {
     rt.live_bytes -= std.num.min(rt.live_bytes, bytes)
 }
 
+/// Return a charge that may have survived the last collection. A sweep
+/// rebuilds the live count separately and never calls this for dead runs.
+priv fn release_charge(mut rt: Runtime, bytes: u64) {
+    let recent = std.num.min(bytes, rt.debt)
+    rt.debt -= recent
+    rt.live_bytes -= bytes - recent
+}
+
 /// Count `bytes` towards the next collection.
 @inline
 pub fn Runtime.charge(mut rt: Runtime, bytes: u64) {

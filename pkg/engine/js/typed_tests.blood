@@ -5,6 +5,43 @@ priv fn typed_new(mut rt: Runtime, name: str, args: [Value]) -> Value fails { Th
     rt.construct(ctor, args)?
 }
 
+test "resizing a collected buffer returns its old charge before the next collection" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let opts = rt.new_object()
+    rt.set_str(opts, "maxByteLength", Value.int(1048576))?
+    let b = typed_new(mut rt, "ArrayBuffer", [Value.int(1048576), opts])?
+    let _ = rt.root(b)
+    rt.collect()
+    let before = rt.live_bytes + rt.debt
+    let collections = rt.gc_count
+    let _ = num_method(mut rt, b, "resize", [Value.int(0)])?
+    let _ = num_method(mut rt, b, "resize", [Value.int(262144)])?
+    assert rt.buffer_bytes == 262144
+    assert rt.gc_count == collections
+    let used = rt.live_bytes + rt.debt
+    assert used >= before - 786432 && used < before - 524288
+}
+
+test "transfer replaces the buffer charge but moving a view preserves the backing store" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let b = typed_new(mut rt, "ArrayBuffer", [Value.int(1048576)])?
+    let _ = rt.root(b)
+    rt.collect()
+    let before = rt.live_bytes + rt.debt
+    let collections = rt.gc_count
+    let next = num_method(mut rt, b, "transfer", [Value.int(262144)])?
+    let original = typed_new(mut rt, "Uint8Array", [next])?
+    let moved = rt.transfer_view(original, 8, true)?
+    assert rt.get_str(moved, "byteLength")? == Value.int(8)
+    assert detached(rt, b) && detached(rt, next)
+    assert rt.buffer_bytes == 262144
+    assert rt.gc_count == collections
+    let used = rt.live_bytes + rt.debt
+    assert used >= before - 786432 && used < before - 524288
+}
+
 test "DataView endian reads and Float16Array alias a resizable buffer" {
     let rt = Runtime.new()?
     defer rt.close()

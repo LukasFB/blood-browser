@@ -33,7 +33,7 @@ pub fn Page.checkpoint_blocker(p: Page) -> str {
     let rt: view js.Runtime = p.runtimes[0]
     if !rt.peer_heaps.is_empty_linear() { return "shared heaps" }
     if !rt.frames.is_empty() { return "a script is running" }
-    if rt.out_of_memory || rt.live_bytes + rt.metadata_bytes >= 64 * 1024 * 1024 { return "heap too large" }
+    if rt.out_of_memory || rt.live_bytes + rt.debt >= 64 * 1024 * 1024 { return "heap too large" }
     ""
 }
 
