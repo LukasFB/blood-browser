@@ -735,6 +735,7 @@ priv fn shed_syntax(mut rt: Runtime) {
 }
 
 priv fn collection(mut rt: Runtime, partial: bool) {
+    let previous = rt.live_bytes
     let t0 = std.perf.now_ns()
     if !partial { shed_syntax(mut rt) }
     free_run(mut rt, rt.bump, rt.bump_end)
@@ -757,6 +758,10 @@ priv fn collection(mut rt: Runtime, partial: bool) {
         if c != 0 && rt.heap[c] & HF_MARK == 0 { rt.atoms[i] = DEAD_ATOM }
     }
     sweep(mut rt, partial)
+    // A native can pin garbage from many earlier callbacks. After a large
+    // rise, recheck once its stack is gone instead of treating all of that
+    // memory as the live budget for the next round of allocations.
+    if partial && rt.live_bytes > previous + std.num.max(LEFTOVER, previous / 4) { rt.full_due = true }
     rt.gc_count += 1
     // I_JSON_* shape caches refer to append-only rt.shapes (permanently marked in mark_roots) and are epoch-guarded.
     rt.debt = 0
