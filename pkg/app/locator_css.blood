@@ -15,9 +15,14 @@ priv struct LocatorScope {
     light: bool = false
 }
 
-priv struct LocatorPick {
+priv struct LocatorSlot {
     scope: LocatorScope = LocatorScope { root: base.NO_NODE }
     node: base.NodeId = base.NO_NODE
+    boxes: Vec<LocatorBox> = []
+}
+
+priv fn locator_same_scope(a: LocatorScope, b: LocatorScope) -> bool {
+    a.root == b.root && a.original == b.original && a.light == b.light
 }
 
 priv fn locator_css_parent(d: dom.Document, n: base.NodeId, light: bool) -> base.NodeId {
@@ -53,11 +58,11 @@ priv fn locator_css_nested(scope: LocatorScope, check: LocatorCheck) -> LocatorS
 /// Remember the one selected node per :nth-match expression in this call.
 /// Re-evaluating the entire inner selector for every candidate is quadratic.
 priv fn locator_css_pick(mut rt: js.Runtime, scope: LocatorScope, check: LocatorCheck, mut work: LocatorWork) -> base.NodeId fails { LocatorError } {
-    let old: view LocatorPick = work.picks[check.slot]
-    if old.scope.root == scope.root && old.scope.original == scope.original && old.scope.light == scope.light { return old.node }
+    let old: view LocatorSlot = work.slots[check.slot]
+    if locator_same_scope(old.scope, scope) { return old.node }
     let nodes = locator_css_query(mut rt, scope, check.nested, mut work)?
     let node = if check.nth <= nodes.len() { nodes[check.nth - 1] } else { base.NO_NODE }
-    work.picks[check.slot] = LocatorPick { scope, node }
+    work.slots[check.slot] = LocatorSlot { scope, node }
     node
 }
 
@@ -73,6 +78,7 @@ priv fn locator_css_test(mut rt: js.Runtime, scope: LocatorScope, n: base.NodeId
             !locator_css_query(mut rt, at, check.nested, mut work)?.is_empty()
         }
         "nth-match" => locator_css_pick(mut rt, scope, check, mut work)? == n
+        "above" | "below" | "near" | "left-of" | "right-of" => locator_position(mut rt, scope, n, check, mut work)?
         "is" | "where" | "not" | "light" => {
             let yes = check.name != "not"
             let nested = locator_css_nested(scope, check)
@@ -161,7 +167,14 @@ priv fn locator_css_query(mut rt: js.Runtime, scope: LocatorScope, query: Locato
     let nodes: Vec<base.NodeId> = []
     for parts in query.groups {
         let at = locator_css_scope(rt.host.doc, scope, parts)
-        let group = locator_css_group(mut rt, at, parts, mut work)?
+        // Each selector in a list ranks its own matches. A nested query
+        // must never change the ordering of its caller's results.
+        let group = if query.ranked {
+            let outer = std.mem.replace(mut work.scores, Map.new())
+            let found = locator_css_group(mut rt, at, parts, mut work)?
+            let scores = std.mem.replace(mut work.scores, move outer)
+            locator_by_distance(move found, scores)
+        } else { locator_css_group(mut rt, at, parts, mut work)? }
         if query.groups.len() == 1 { return group }
         nodes.append_move(move group)
     }

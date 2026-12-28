@@ -100,6 +100,7 @@ try {
   // Even an empty intermediate result must not hide a later invalid or
   // unsupported step. Never turn a typo into an unfiltered query.
   const bad = [
+    [css('b:near()')], [css('b:above(10)')], [css('b:left-of(#missing, )')],
     [], [css('[')], [css('button:is(:nth-match(button, 0), #other)')], [css(':nth-match(button, -1)')],
     [{ kind: 'xpath', value: '//[' }],
     [role('button', { checked: true })], [role('button', { includeHidden: 1 })],
@@ -111,6 +112,11 @@ try {
   for (let i = 0; i < 20; i++) deep = [css('body'), { kind: 'filter', has: deep }];
   bad.push(deep, Array(129).fill(css('*')));
   for (const steps of bad) await assert.rejects(send(steps, 'count'), /Protocol error/, JSON.stringify(steps));
+  await page.setContent('<button id="a" style="position:absolute;left:100px;top:10px">A</button><button id="b" style="position:absolute;left:10px;top:10px">B</button>');
+  const leftOf = [css('button:left-of(#a)')];
+  assert.deepEqual(await send(leftOf, 'allAttributes', 'id'), { value: ['b'] });
+  await page.evaluate(() => { document.getElementById('b').style.left = '200px'; });
+  assert.deepEqual(await send(leftOf, 'allAttributes', 'id'), { value: [] });
   for (const id of [-1, 0, 0.5, 4294967297, '1']) {
     await assert.rejects(cdp.send('Blood.locate', { steps: button, operation: 'count', executionContextId: id }), /executionContextId/);
   }

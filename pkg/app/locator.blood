@@ -5,7 +5,8 @@ namespace app
 priv struct LocatorResult { nodes: Vec<base.NodeId>, labels: AxLabels, index: LocatorTextIndex }
 priv struct LocatorWork {
     text: LocatorTextIndex = LocatorTextIndex {}
-    picks: Vec<LocatorPick> = []
+    slots: Vec<LocatorSlot> = []
+    scores: Map<u32, f64> = Map.new()
     left: u64 = 20_000_000
     deadline: u64
 }
@@ -25,7 +26,7 @@ priv fn locator_query(mut rt: js.Runtime, steps: std.json.Value, info: bool) -> 
     let deadline = std.perf.now_ns() + 5_000_000_000
     if rt.deadline_ns != 0 && rt.deadline_ns < deadline { deadline = rt.deadline_ns }
     let work = LocatorWork { deadline }
-    for i in 0..plan.picks { work.picks.push(LocatorPick {}) }
+    for i in 0..plan.slots { work.slots.push(LocatorSlot {}) }
     if plan.layout || info { rt.host.ensure_layout() }
     let labels = if plan.labels || info { locator_labels(rt) } else { AxLabels {} }
     let root = rt.host.doc.root

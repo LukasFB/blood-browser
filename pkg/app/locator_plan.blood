@@ -29,7 +29,7 @@ priv struct LocatorStep {
 priv struct LocatorPlan {
     chains: Vec<Vec<LocatorStep>> = []
     size: u64 = 0
-    picks: u64 = 0
+    slots: u64 = 0
     labels: bool = false
     layout: bool = false
 }
@@ -110,7 +110,7 @@ priv fn locator_chain(mut rt: js.Runtime, mut plan: LocatorPlan, steps: std.json
                 step.value = locator_string(v, "value")?
                 if step.value.trim() == "" { fail locator_invalid("Empty selector") }
                 if kind == "css" {
-                    step.css = locator_css(mut rt, step.value, mut plan.picks)?
+                    step.css = locator_css(mut rt, step.value, mut plan.slots)?
                     if step.css.layout { plan.layout = true }
                 } else {
                     let source = if step.value.starts_with("/") && (i > 0 || depth > 0) { ".${step.value}" } else { step.value.clone() }
