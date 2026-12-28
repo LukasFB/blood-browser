@@ -75,6 +75,8 @@ pub struct Scripts {
     pub moves: u32 = 0
     pub ignore_destructive_writes: bool = false
     pub current: base.NodeId = base.NO_NODE
+    priv graph: ModuleBudget = ModuleBudget {}
+    priv fetching: ModuleRequests = ModuleRequests {}
     pub modules: Map<str, u32> = Map.new()
     pub imports: Map<str, str> = Map.new()
 }
@@ -131,9 +133,13 @@ priv fn queue_script(mut h: Host, node: base.NodeId, parser: bool) {
         else if module || (external && h.doc.has_attr(node, base.atom.DEFER)) || !h.doc.is_html(h.doc.root) { .Deferred }
         else { .Blocking }
     let ix = h.view.scripts.items.len().to_u32()
-    if external && module {
-        if h.view.scripts.modules.contains(url) { return }
-        h.view.scripts.modules.insert(url.clone(), ix)
+    if module {
+        if external && h.view.scripts.modules.contains(url) { return }
+        if !admit_module(mut h, url) || (!external && !module_source(mut h, text.len())) {
+            h.schedule(.ScriptFailure, node.ix, 0, false)
+            return
+        }
+        if external { h.view.scripts.modules.insert(url.clone(), ix) }
     }
     let here = !external && h.doc.script_node == node
     let row = if here { h.doc.script_row } else { 0 }
@@ -157,12 +163,29 @@ priv fn request_script(mut h: Host, ix: u32, url: str, module: bool) {
         req.mode = .Cors
         if node.is_none() || attr_or_empty(h.doc, node, base.atom.CROSSORIGIN) != "use-credentials" { req.credentials = .SameOrigin }
     }
+    if module && url.starts_with("blob:") {
+        // The local response must capture the object before script can revoke it.
+        // Reserve the body before the loader copies it into the event backlog.
+        let key = strip_fragment(url)
+        if blob_access(h, key) && h.network.objects.get_view(key) is .Some(b) {
+            let bytes = b.data.len()
+            if !module_source(mut h, bytes) { h.view.scripts.items[ix].state = .Failed; return }
+        }
+    } else if module {
+        if h.view.scripts.fetching.active == MODULE_FETCHES {
+            // Later changes to the element must not change the prepared request.
+            h.view.scripts.fetching.queue.push(ModuleFetch { ix, credentials: req.credentials, priority: req.priority })
+            return
+        }
+        h.view.scripts.fetching.active += 1
+    }
     let id = h.request(move req, .Script(ix))
     if module { data_request(mut h, id) }
 }
 
 priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8], head: Option<net.Head>) {
     let module = h.view.scripts.items[ix].module
+    if module { module_received(mut h, ix) }
     let mime = essence(kind)
     let strict = module || (head is .Some(hd) && lower(header(hd, "x-content-type-options")) == "nosniff")
     let json = h.view.scripts.items[ix].json
@@ -175,7 +198,18 @@ priv fn script_response(mut h: Host, ix: u32, status: u16, kind: str, bytes: [u8
         return
     }
     if status < 400 && !as_promised(mut h, h.view.scripts.items[ix].node, head, bytes) { h.view.scripts.items[ix].state = .Failed; return }
-    if head is .Some(hd) { h.view.scripts.items[ix].url = hd.url.clone() }
+    if module && !h.view.scripts.items[ix].url.starts_with("blob:") && !module_source(mut h, bytes.len()) {
+        h.view.scripts.items[ix].state = .Failed
+        return
+    }
+    if head is .Some(hd) {
+        // A redirect retains both the original map key and the final address.
+        if module && hd.url != h.view.scripts.items[ix].url && !module_url(mut h, hd.url) {
+            h.view.scripts.items[ix].state = .Failed
+            return
+        }
+        h.view.scripts.items[ix].url = hd.url.clone()
+    }
     let charset = if module { "utf-8" } else { charset_of(kind) }
     if charset.is_empty() {
         // The server didn't say: the element may, for scripts in UTF-8 on a page that isn't.

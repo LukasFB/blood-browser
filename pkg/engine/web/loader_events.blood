@@ -407,6 +407,7 @@ priv fn on_failed(mut h: Host, move p: Pending, kind: net.ErrorKind, message: st
             h.view.spec.entries[i].failed = true
         }
         .Script(ix) => {
+            if h.view.scripts.items[ix].module { module_received(mut h, ix) }
             let node = if ix.to_u64() < h.view.scripts.items.len() { h.view.scripts.items[ix].node } else { base.NO_NODE }
             csp_redirect_note(mut h, "script-src-elem", node, blocked_url.clone())
             h.view.scripts.items[ix].state = .Failed

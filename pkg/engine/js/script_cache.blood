@@ -14,7 +14,8 @@ pub fn ScriptCache.new() -> ScriptCache { ScriptCache {} }
 
 priv const TREE_LIMIT: u64 = 32 * 1024 * 1024
 
-priv fn tree_bytes(t: js.ast.Program) -> u64 {
+/// Bytes reserved by a parsed program, including source and lazy spans.
+pub fn tree_bytes(t: js.ast.Program) -> u64 {
     std.mem.size_of<js.ast.Program>() + t.source.cap() + t.extra.cap()
         + t.nodes.cap() * std.mem.size_of<js.ast.Node>()
         + t.lists.cap() * 4 + t.nums.cap() * 8
