@@ -103,6 +103,32 @@ test "captured variables, scopes and top-level names" {
         """)?
 }
 
+test "scoped cells keep inline, spilled and wide captures separate across calls" {
+    verify_script("""
+        let decl='', all=[];
+        for(let i=0;i<258;i++){decl+='let x'+i+'='+i+';';all.push('x'+i)}
+        let make=Function(decl+'return [()=>['+all.join()+'],d=>{x120+=d;x121-=d;x255++;x256--;},d=>()=>{x120-=d;x121+=d;x255--;x256++;}]');
+        let [read,write,nest]=make(), [other]=make();
+        function show(f){let a=f();return [a[119],a[120],a[121],a[122],a[255],a[256],a[257]].join()}
+        write(7);let first=show(read);nest(2)();
+        [first,show(read),show(other)].join('|')
+        """, "119,127,114,122,256,255,257|119,125,116,122,255,256,257|119,120,121,122,255,256,257")?
+}
+
+test "scoped cells preserve initialization and reload after getter reentry" {
+    verify_script("""
+        function make(n){
+            let read=()=>cell.v, set=v=>{cell=v}, log=[];
+            try{read()}catch(e){log.push(e.name)}
+            try{set({v:0})}catch(e){log.push(e.name)}
+            let cell={get v(){set({v:n+1});return read()+10}};
+            return [log.join(),read];
+        }
+        let [errors,a]=make(3),[,b]=make(8);
+        [errors,a(),b(),a(),b()].join('|')
+        """, "ReferenceError,ReferenceError|14|19|4|9")?
+}
+
 test "conditions, effects and initializers without values in between" {
     verify_script("""
         var out=[];

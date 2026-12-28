@@ -492,7 +492,14 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 }
             }
             SCOPED => {
-                let v = Value { bits: rt.heap[env_slot(rt, scope_out(rt, rt.stack[base + 1], b), c)] }
+                // Depth zero already names the current cell. In this wrapping function
+                // keep near-overflow indexes on the checked env_slot path for both ops.
+                let current = rt.stack[base + 1]
+                let env = if b == 0 { current.ix() } else { scope_out(rt, current, b) }
+                let at = if c < ENV_INLINE && env <= NIL - ENV_FIRST - ENV_INLINE {
+                    env + ENV_FIRST + c
+                } else { env_slot(rt, env, c) }
+                let v = Value { bits: rt.heap[at] }
                 if v.is_empty() {
                     rt.frames[fi].pc = pc
                     fail rt.reference_error("Cannot access before initialization")
@@ -500,7 +507,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 rt.stack[dst] = v
             }
             SET_SCOPED => {
-                let at = env_slot(rt, scope_out(rt, rt.stack[base + 1], b >> 1), c)
+                let current = rt.stack[base + 1]
+                let env = if b < 2 { current.ix() } else { scope_out(rt, current, b >> 1) }
+                let at = if c < ENV_INLINE && env <= NIL - ENV_FIRST - ENV_INLINE {
+                    env + ENV_FIRST + c
+                } else { env_slot(rt, env, c) }
                 if b & 1 == 0 && (Value { bits: rt.heap[at] }).is_empty() {
                     rt.frames[fi].pc = pc
                     fail rt.reference_error("Cannot access before initialization")
