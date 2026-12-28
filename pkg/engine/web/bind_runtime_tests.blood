@@ -132,3 +132,90 @@ test "node getter cache retains branding, identity and live mutations" {
     assert v == js.TRUE
     assert (try rt.eval_script("let fake=Object.create(Node.prototype);first(fake)", "brand.js")).is_err()
 }
+
+test "mixed DOM getters keep live receivers and invalidate all shared lookup paths" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let v = rt.eval_script("""
+        function read(o){return o.firstChild}
+        const nodes=['div','span','button','label','input','li','i','p','ul','a'].map(t=>document.createElement(t));
+        for (const n of nodes) n.appendChild(document.createTextNode(n.localName));
+        let ok=true;
+        for(let i=0;i<30;i++) for(const n of nodes) ok=ok && read(n).nodeValue===n.localName;
+        const [a,b,c]=nodes;
+        for(let i=0;i<20;i++) for (const n of [a,b,c]) ok=ok && read(n).nodeValue===n.localName;
+        a.removeChild(a.firstChild);
+        ok=ok && read(a)===null && read(b)===b.childNodes[0];
+        const p=Object.getPrototypeOf(b);
+        Object.defineProperty(p,'firstChild',{configurable:true,get(){return 42}});
+        ok=ok && read(a)===null && read(c).nodeValue==='button' && read(b)===42 && read(a)===null;
+        delete p.firstChild;
+        ok=ok && read(c).nodeValue==='button' && read(b).nodeValue==='span';
+        const own={firstChild:7};
+        ok=ok && read(own)===7 && read(b).nodeValue==='span' && read(c).nodeValue==='button' && read(own)===7;
+        Object.defineProperty(b,'firstChild',{configurable:true,value:12,writable:true});
+        ok=ok && read(b)===12 && read(a)===null;
+        delete b.firstChild;
+        const g=Object.getOwnPropertyDescriptor(Node.prototype,'firstChild').get;
+        Object.defineProperty(Node.prototype,'firstChild',{get(){return this===b ? 9 : g.call(this)}});
+        ok && read(c).nodeValue==='button' && read(b)===9 && read(a)===null
+        ""","mixed.js")?
+    assert v == js.TRUE
+}
+
+test "shared getter aliases survive GC and switch holders within an epoch" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let v = rt.eval_script("""
+        const [a,b,c,d,e,f,g,h,i] = ['div','span','button','label','input','li','p','ul','a'].map(t => document.createElement(t));
+        const proto = Element.prototype;
+        const second = Object.getPrototypeOf(i);
+        let calls = 0;
+        function read(o){return o.unit}
+        function put(o){o.unit = 1}
+        Object.defineProperty(proto,'unit',{configurable:true,get(){calls++;return this},set(v){calls+=v}});
+        Object.defineProperty(second,'unit',{configurable:true,get(){calls++;return 42}});
+        for(const n of [a,b,c,d,e,f,g,h]) put(n);
+        for(const n of [a,b,c,d,e,f,g,h]) if(read(n)!==n) throw 1;
+        calls===16
+        ""","warm.js")?
+    assert v == js.TRUE
+    let unit = rt.key("unit")
+    let shared = 0u32
+    for j in 0..rt.sites.len() {
+        let s = rt.sites[j]
+        if s.key == unit && s.watched == 255 {
+            assert s.inline_offset == 0 && s.slots[2] != 0
+            shared += 1
+        }
+    }
+    assert shared == 1
+    rt.collect()
+    let ok = rt.eval_script("""
+        if (read(f)!==f || read(a)!==a || read(i)!==42 || read(b)!==b || calls!==20) throw 2;
+        if (read(c)!==c || read(b)!==b) throw 3;
+        const missing = {}, data = Object.create({unit:21});
+        if (read(data)!==21 || read(c)!==c || read(b)!==b || read(missing)!==undefined) throw 4;
+        if (read(b)!==b || read(c)!==c || read(b)!==b) throw 5;
+        for(let j=0;j<90;j++) proto['grow'+j]=j;
+        if(read(c)!==c || read(b)!==b) throw 6;
+        Object.defineProperty(proto,'unit',{get(){return 99}});
+        const writes = [];
+        Object.defineProperty(proto,'hop',{get(){return 1},set(v){writes.push(v)}});
+        function step(n, side) {n.hop += side()}
+        function zero(){return 0}
+        step(a,zero);
+        step(b,zero);
+        step(c,()=>{
+            Object.defineProperty(Object.getPrototypeOf(c),'hop',{get(){return 7},set(v){writes.push(10+v)}});
+            return 1;
+        });
+        step(a,zero);
+        if (writes.join(',')!=='1,1,12,1') throw 7;
+        const own = {unit:7};
+        read(c)===99 && read(b)===99 && read(own)===7 && read(b)===99 && read(own)===7
+        ""","verify.js")?
+    assert ok == js.TRUE
+}
