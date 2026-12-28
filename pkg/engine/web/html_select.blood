@@ -1,6 +1,7 @@
 namespace web
 
-priv fn select_items(d: dom.Document, owner: base.NodeId) -> Vec<base.NodeId> {
+/// The option list in the same order as HTMLSelectElement.options.
+pub fn select_items(d: dom.Document, owner: base.NodeId) -> Vec<base.NodeId> {
     let list: Vec<base.NodeId> = []
     let n = option_from(d, owner, d.at(owner).first)
     while n.is_some() {

@@ -55,6 +55,9 @@ within a step. Each `steps` array is nonempty.
 | `and`, `or` | `steps` | Intersect with or add the results of a query starting at the original scope |
 
 Filters `has` and `hasNot` take step arrays relative to each candidate.
+Within a filter the browser checks text first, then `has`, then `hasNot`,
+then visibility. Each stage finishes for all candidates before the next
+stage begins. This matters when a custom selector changes the document.
 Use `or` for a union in document order. For example, the following query
 selects a row containing a button whose accessible name starts with “Pay”.
 
@@ -164,13 +167,59 @@ console.log(result.value);
 ```
 
 For a synchronous guard use `{ bloodLocator: { steps, withState: true } }`.
-The callback receives `{ elements, states }` with aligned arrays. Each
+When `Browser.getVersion` reports `locatorActions: 1`, the callback receives
+`{ elements, controls, states }` with aligned arrays. Each
 state contains `visible`, `enabled`, `editable` and `checked`. Visibility
 describes the matched element. Form state follows its associated control,
 including through a label. A non-editable target reports `editable: false`.
 `checked` is null for a target without a checked state, otherwise it follows
-`isChecked`. After scrolling or waiting for stable geometry, ask for a
-fresh result before performing the action.
+`isChecked`. For a select element `disabledOptions` lists the disabled
+zero-based option indices, including options inside disabled groups.
+Use `elements[i]` to hit-test a pointer and `controls[i]` to edit the
+associated form field. After scrolling or waiting for stable geometry,
+ask for a fresh result before performing the action.
+
+## Extend a locator in a JavaScript realm
+
+With `locatorActions: 1`, a caller can supply a synchronous custom selector
+as part of a `Runtime.callFunctionOn` argument. Install a function in the
+chosen execution context and pass its global property name as `queryAll`.
+The function receives an engine name, a Document or Element scope and the
+engine's string argument. Return an array of live elements belonging to
+that document. Exceptions propagate to the caller.
+
+```js
+await page.evaluate(() => {
+  globalThis.queryByKey = (engine, root, value) => {
+    if (engine !== 'key') throw Error('Unknown engine ' + engine);
+    return [...root.querySelectorAll('[data-key]')].filter(e => e.dataset.key === value);
+  };
+});
+const locator = {
+  queryAll: 'queryByKey',
+  steps: [
+    { kind: 'engine', engine: 'key', value: 'cart' },
+    { kind: 'role', role: 'button', name: 'Pay' },
+  ],
+  operation: 'accessibleName',
+};
+const reply = await session.send('Runtime.callFunctionOn', {
+  executionContextId,
+  functionDeclaration: 'observation => observation',
+  arguments: [{ bloodLocator: locator }],
+  returnByValue: true,
+});
+```
+
+In this example only the `engine` step calls the supplied function. The
+browser refreshes its per-query indexes and runs the remaining steps
+natively. An optional `operation` and `arg` supply the same result envelope
+as `Blood.locate` to the callback. Omit `operation` to receive elements,
+optionally with `withState`. The two options are mutually exclusive.
+Frame and world selection belongs to `Runtime.callFunctionOn`.
+
+Direct `Blood.locate` and selector pipe requests never invoke custom engines.
+They report `unsupported` for `queryAll` or an `engine` step.
 
 ## Implementation and tests
 
