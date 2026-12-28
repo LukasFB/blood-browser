@@ -55,7 +55,8 @@ priv fn named_twice(d: dom.Document, scripts: Scripts, first: base.NodeId, name:
 // An earlier named element still wins over a later element of the same id.
 priv fn window_named_node(d: dom.Document, mut scripts: Scripts, name: str) -> base.NodeId {
     if name.is_empty() { return base.NO_NODE }
-    let id = d.atoms.find(name) ?? base.NO_ATOM
+    // index_attr interns every nonempty id and unqualified name.
+    let .Some(id) = d.atoms.find(name) else { return base.NO_NODE }
     let by_id = d.by_id(d.root, id)
     if scripts.named_shape != d.shape {
         scripts.named.clear()
