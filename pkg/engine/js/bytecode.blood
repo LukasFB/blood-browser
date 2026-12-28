@@ -455,6 +455,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
         while prefix < 8 && prefix < b.code.len() &&
             b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
         rt.funcs[number].prefix = prefix.to_u8()
+        if info.ctor { rt.funcs[number].receiver_slots = receiver_capacity(b.code, b.sites, prefix) }
         if rt.funcs[number].leaf == 0 {
             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
             if prefix == ast.arity && rt.funcs[number].expression.op == 0 {
@@ -479,6 +480,42 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     if shared != NIL { return }
     let freed = retire_syntax(mut rt.units[info.unit])
     release_syntax(mut rt, freed)
+}
+
+/// Recognize a block of distinct named stores on this, including
+/// temporaries saved for chained assignments. Only guess the cell size.
+/// Every PUT still observes prototype changes, setters and exceptions.
+priv fn receiver_capacity(code: [u32], sites: [Site], prefix: u32) -> u8 {
+    if sites.len() < 8 || sites.len() > 32 || code.len() > 128 { return 4 }
+    let aliases = 1u32 << 2
+    let stores: u32 = 0
+    for i in prefix.to_u64()..code.len() {
+        let ins = code[i]
+        let a = (ins >> 8) & 255
+        let b = (ins >> 16) & 255
+        match ins & 255 {
+            MOV => {
+                if b != 2 || a >= 32 { break }
+                aliases |= 1u32 << a
+            }
+            LOAD => {
+                if a < 32 { aliases &= ~(1u32 << a) }
+            }
+            PUT => {
+                if b >= 32 || aliases & (1u32 << b) == 0 { break }
+                let site = ins >> 24
+                let bit = 1u32 << site
+                if stores & bit != 0 { return 4 }
+                stores |= bit
+            }
+            _ => break
+        }
+    }
+    for i in 0..sites.len() {
+        if stores & (1u32 << i.to_u32()) == 0 || sites[i].key.is_index() { return 4 }
+        for j in 0..i { if sites[j].key == sites[i].key { return 4 } }
+    }
+    sites.len().to_u8()
 }
 
 @inline(always)

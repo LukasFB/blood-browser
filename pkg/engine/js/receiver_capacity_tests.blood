@@ -1,0 +1,111 @@
+namespace js
+
+test "constructor capacity keeps late setters, proxy traps and live fields" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let o = rt.eval_script("""
+        function Row(x) {
+            this.a=x; this.b=this.c=this.d=null; this.e=2;
+            this.f=this.g=3; this.h=x; this.i=9;
+        }
+        let first = new Row({n:41}), second = new Row(2);
+        if (Object.keys(first).join() !== 'a,d,c,b,e,g,f,h,i') throw 1;
+        first.a = null;
+        first
+        """, "make")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 10
+    assert (rt.heap[o.ix() + 1] >> 32) == 0
+    rt.collect()
+    assert rt.eval_script("""
+        let calls = 0;
+        Object.defineProperty(Row.prototype, 'h', {
+            set(v) {
+                if ('i' in this || this.f !== 3) throw 2;
+                calls += v; this.extra = 17;
+            },
+            get() { return this.extra }
+        });
+        let third = new Row(7);
+        if (calls !== 7 || third.hasOwnProperty('h') || third.h !== 17) throw 3;
+        let old = Row.prototype, traps = 0;
+        Row.prototype = new Proxy(old, {
+            set(t,k,v,r) {
+                traps++;
+                if (k === 'h') throw 42;
+                return Reflect.set(t,k,v,r);
+            }
+        });
+        let caught = 0;
+        try { new Row(8) } catch(e) { caught = e }
+        if (caught !== 42 || traps !== 8 || calls !== 7) throw 4;
+        for (let i=0; i<48; i++) first['k'+i]=i;
+        first.h.n + second.h + first.k47
+        """, "mutate")? == Value.int(90)
+    rt.collect()
+    assert rt.eval_script("first.h.n + first.k47", "live")? == Value.int(88)
+}
+
+test "constructor capacity uses the resolved prototype without triggering extra traps" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let o = rt.eval_script("""
+        function Wide(x) {
+            this.a=x; this.b=1; this.c=2; this.d=3;
+            this.e=4; this.f=5; this.g=6; this.h=7;
+        }
+        let plain=Wide.prototype, keys=Object.keys(new Wide(0)), calls=0, escaped;
+        Object.defineProperty(plain,'a',{set(v){calls++; escaped=this; throw v}});
+        try { new Wide(17); throw 1 } catch (e) { if (e!==17) throw e }
+        if (calls!==1 || Object.keys(escaped).length) throw 2;
+        escaped
+        """, "throw")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 4
+    let drop = rt.eval_script("""
+        Wide.prototype={};
+        for (let k of keys) Object.defineProperty(Wide.prototype,k,{set(v){calls++}});
+        let empty=new Wide(2);
+        if (calls!==9 || Object.keys(empty).length) throw 3;
+        empty
+        """, "drop")?
+    assert rt.shapes[rt.shape_of(drop.ix())].inline_slots == 4
+    let proxy = rt.eval_script("""
+        let reads=0, p=new Proxy({},{
+            set(){calls++;return true}, getPrototypeOf(){throw 4}, ownKeys(){throw 5}
+        });
+        let T=new Proxy(function(){},{get(t,k){if(k!=='prototype') throw 6; reads++;return p}});
+        Wide.prototype={};
+        let trapped=Reflect.construct(Wide,[3],T);
+        if (reads!==1 || calls!==17 || Object.keys(trapped).length) throw 7;
+        trapped
+        """, "proxy")?
+    assert rt.shapes[rt.shape_of(proxy.ix())].inline_slots == 4
+    let single = rt.eval_script("""
+        Wide.prototype={set a(x){escaped=this; throw x}};
+        try { new Wide(21); throw 8 } catch (e) { if (e!==21) throw e }
+        escaped
+        """, "single")?
+    assert rt.shapes[rt.shape_of(single.ix())].inline_slots == 4
+    let nested = rt.eval_script("""
+        Wide.prototype=Object.create(Wide.prototype);
+        try { new Wide(22); throw 9 } catch (e) { if (e!==22) throw e }
+        escaped
+        """, "nested")?
+    assert rt.shapes[rt.shape_of(nested.ix())].inline_slots == 4
+    let restored = rt.eval_script("Wide.prototype={}; new Wide(4)", "restored")?
+    assert rt.shapes[rt.shape_of(restored.ix())].inline_slots == 8
+}
+
+test "constructor capacity leaves repeated names on the small root" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let o = rt.eval_script("""
+        function Small(v) {
+            this.a=v;this.b=1;this.c=2;this.d=3;
+            this.a=4;this.b=5;this.c=6;this.d=7;
+        }
+        let small=new Small(0);
+        if (small.a+small.b+small.c+small.d !== 22) throw 5;
+        small
+        """, "small")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 4
+}

@@ -9,6 +9,8 @@ pub struct Func {
     pub generator: bool, pub async_fn: bool
     /// Initial contiguous ARG instructions that frame setup can copy directly.
     pub prefix: u8 = 0
+    /// Capacity only. The receiver still starts with no own properties.
+    pub receiver_slots: u8 = 4
     pub leaf: u32 = 0
     pub expression: InlineExpr = InlineExpr {}
     pub first_site: u32 = 0

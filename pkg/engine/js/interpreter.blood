@@ -212,7 +212,18 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
         if !info.ctor { fail rt.type_error("Not a constructor") }
         let p = rt.get(target, js.sym.PROTOTYPE)?
         if !p.is_object() { p = default_prototype(mut rt, target, P_OBJECT)? }
-        this = rt.new_object_with(p, CLASS_OBJECT, 0)
+        let proto = if p.is_object() { p.ix() } else { 0 }
+        let slots = info.receiver_slots.to_u32()
+        if slots > 4 && proto != 0 {
+            // A plain constructor prototype normally has just its writable constructor.
+            // Other chains or descriptors may intercept stores. This only sizes the cell.
+            let id = rt.shape_of(proto)
+            let s = rt.shapes[id]
+            if s.class != CLASS_OBJECT || s.proto != rt.proto(P_OBJECT).ix() || s.count > 1 ||
+                (s.count == 1 && rt.prop_at(id, 0).flags & WRITABLE == 0) { slots = 4 }
+        }
+        let shape = rt.root_shape(proto, CLASS_OBJECT, 0, slots)
+        this = Value.object(rt.new_cell(shape))
     } else if kind is .Arrow {
         // Lexically resolved this uses the captured binding. The register
         // fallback in an arrow belongs to the enclosing script or module.
