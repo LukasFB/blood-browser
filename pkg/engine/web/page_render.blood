@@ -58,6 +58,7 @@ pub fn Host.ensure_style(mut h: Host) {
         if !h.view.styled && h.o.timings { h.clock.mark("ua sheet") }
         if h.o.trace_layout { let v = h.view.styles.version; trace_journal(mut h,v) }
         // Before the log is read and cleared below.
+        let touched = h.view.layout_touched.len()
         note_changes(mut h)
         let before = styles_before(mut h)
         let logged = h.doc.changes.len() == h.doc.version.wrapping_sub(h.view.styles.version)
@@ -89,7 +90,7 @@ pub fn Host.ensure_style(mut h: Host) {
         }
         let batch = !whole && !h.view.layout_dirty && h.o.layout_mode is .Batch &&
             h.view.layout_fonts == h.db.version && attribute_journal(h)
-        let quiet_journal = logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h.doc)
+        let quiet_journal = logged && h.view.styled && h.o.layout_mode is .Demand | .Batch && no_layout_input(h,before)
         // A script may replace a whole detached subtree (as virtual-DOM
         // libraries do while preparing their next view). Such mutations do
         // not affect style, layout or resources until the subtree is
@@ -110,7 +111,9 @@ pub fn Host.ensure_style(mut h: Host) {
         if alone && !h.cssom.anims.is_empty() { begin_pending(mut h) }
         if quiet && h.view.styles.size_parents.is_empty() && h.view.styles.epoch == before.epoch &&
             rebind(mut h, before.of_node, before.pseudos) {
-            // Not one box comes out different.
+            // Only a successful rebind discharges this pass's interaction writes.
+            // A refused rebind still needs them to rebuild the affected boxes.
+            h.view.layout_touched.truncate(touched)
             h.view.layout_dirty = false
             if h.o.trace_layout { trace_solved(mut h) }
             if h.o.check_layout { check_pass(h,true) }

@@ -1,5 +1,24 @@
 namespace web
 
+test "interaction flags leave a fresh scroll anchor after a transform rebind" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt,"""
+        <!doctype html><style>
+          #s { width:200px; height:100px; overflow:auto }
+          #c { height:200px }
+          #d { width:40px; height:800px; transform:translateX(1px) }
+          #d:focus { transform:translateX(2px) }
+        </style>
+        <div id=s><div id=c></div><div id=d tabindex=0></div></div>
+        """)
+    rt.host.doc.log_mutations = true
+    assert run(mut rt,"s.scrollTop=300; s.scrollTop") == "300"
+    assert run(mut rt,"var x=d.getBoundingClientRect().left; d.focus({preventScroll:true}); d.getBoundingClientRect().left-x") == "1"
+    assert run(mut rt,"s.scrollTop") == "300"
+    assert run(mut rt,"c.insertAdjacentHTML('beforebegin','<div style=height:60px></div>'); s.scrollTop") == "360"
+}
+
 priv const PAGE: str = """
     <!doctype html><style>body{margin:0}.s{height:100px;overflow:auto}</style><div id=a style="height:500px"></div><div id=b style="height:3000px">x<p id=p>mark</p></div>
     <div class=s id=s><div id=c style="height:200px"></div><div id=d style="height:800px">y</div></div>

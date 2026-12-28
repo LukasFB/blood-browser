@@ -40,3 +40,7 @@ test "a container that snaps stays with its area when a layout moves it" {
     assert row("", "", "s.scrollLeft=500;o.push(s.scrollLeft);k[0].style.width='300px'")? == "\"450,250\""
     assert row("scroll-snap-type:none", "", "s.scrollLeft=620;o.push(s.scrollLeft);s.style.scrollSnapType='x mandatory'")? == "\"620,450\""
 }
+
+test "a shifted oversized area keeps its start alignment on resize" {
+    assert row("", "width:900px;scroll-snap-align:start", "s.scrollLeft=900;o.push(s.scrollLeft);k[0].style.width='800px'")? == "\"900,800\""
+}

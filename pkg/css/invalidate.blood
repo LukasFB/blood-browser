@@ -26,9 +26,17 @@ priv fn may_escape(m:Escapes, name:str) -> bool {
 /// Attributes that a pseudo-class reads. STATE stands for everything that isn't an attribute:
 /// focus, hover, checkedness, `:defined` and the like, which the DOM logs as `Change.State`.
 priv const STATE: str = ":state"
+/// A known interaction changes just one family of predicates. Keep STATE in
+/// every read set for unclassified writes and elements entering or leaving.
+priv fn state_name(flags:u32) -> str {
+    if flags == dom.F_HOVER { return ":hover" }
+    if flags == dom.F_ACTIVE { return ":active" }
+    if flags != 0 && flags & ~(dom.F_FOCUS | dom.F_NO_RING) == 0 { return ":focus" }
+    STATE.clone()
+}
 /// The name under which `reads` has who looks at the focus, hovering or pressing of elements with this one:
 /// `tr:hover td` is nothing to a hovered <main>.
-priv fn state_on(name:u32) -> u32 { hash_lower(STATE) ^ name.wrapping_mul(31) }
+priv fn state_on(name:u32,state:u32) -> u32 { state ^ name.wrapping_mul(31) }
 priv fn add_all(mut m:Vec<str>, names:[str]) { for name in names { m.push(name.clone()) } }
 priv fn collect_reads(mut m:Vec<str>, k:u16) {
     match k {
@@ -46,7 +54,10 @@ priv fn collect_reads(mut m:Vec<str>, k:u16) {
         kw.DIR => add_all(mut m,["dir","type","value"])
         kw.PART => add_all(mut m,["part","exportparts"])
         kw.HAS_SLOTTED => add_all(mut m,["slot","name"])
-        kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN | kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
+        kw.HOVER => add_all(mut m,[STATE,":hover"])
+        kw.ACTIVE => add_all(mut m,[STATE,":active"])
+        kw.FOCUS | kw.FOCUS_VISIBLE | kw.FOCUS_WITHIN => add_all(mut m,[STATE,":focus"])
+        kw.DEFINED | kw.POPOVER_OPEN | kw.MODAL => add_all(mut m,[STATE])
         _ => {}
     }
 }
@@ -159,13 +170,17 @@ priv fn other_names(mut out:Vec<(u32,u8)>, s:Selector, own:bool, place:u8) {
             // Its argument can still ask about what is around, though.
             if t.k == kw.HAS { for sub in t.sub.items { for x in reaching_out(sub) { other_names(mut out,x,false,INSIDE) } }
                 continue }
-            if other && t.k is kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE && key_of(c) != 0 {
+            if other {
                 // A name that comes or goes together with the state is a change of its own.
-                out.push((state_on(key_of(c)),at))
-            } else if other {
+                // :focus-within also reads descendants, whose names can be different.
+                let key = if t.k is kw.HOVER | kw.ACTIVE | kw.FOCUS | kw.FOCUS_VISIBLE { key_of(c) } else { 0 }
                 let read:Vec<str> = []
                 collect_reads(mut read,t.k)
-                for name in read { out.push((hash_lower(name),at)) }
+                for name in read {
+                    let h = hash_lower(name)
+                    let index = if key == 0 { h } else { state_on(key,h) }
+                    out.push((index,at))
+                }
             }
             let inside = mine && !(t.k is kw.HOST | kw.HOST_CONTEXT | kw.NTH_CHILD | kw.NTH_LAST_CHILD)
             // `:nth-child(2 of .a)`: the names of one decide for its siblings.
@@ -367,7 +382,7 @@ priv fn watch_structure(mut all:Vec<Watch>, s:Selector, outer:u32, subjects:[u32
         let subject = key_of(c)
         if subject == 0 && s.parts.len() == 1 { subject = outer }
         for t in c.tests {
-            if t.k == kw.FOCUS_WITHIN { add_watch(mut all,Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(STATE)] }) }
+            if t.k == kw.FOCUS_WITHIN { add_watch(mut all,Watch { subject,itself,subjects:subjects.to_vec(),names:[hash_lower(STATE),hash_lower(":focus")] }) }
             for sub in t.sub.items {
                 if t.k != kw.HAS { watch_structure(mut all,sub,subject,subjects,itself && sub.parts.len() == 1); continue }
                 let w = Watch { subject,itself,subjects:subjects.to_vec(),side:sub.parts.len() < 2 || sub.parts[1].comb is '+' | '~' }
@@ -463,7 +478,7 @@ priv fn concerned(e:Engine, d:dom.Document, changes:[dom.Change]) -> Concerned {
                     if d.attr(target,name) is .Some(v) { word_names(v,mut names) }
                 }
             }
-            .State { .. } => names.insert(hash_lower(STATE))
+            .State { flags,.. } => names.insert(hash_lower(state_name(flags)))
             .Text { .. } => structural = true
             .Children { added,removed,.. } => {
                 structural = true
@@ -622,10 +637,10 @@ priv fn change_root(e:Engine, d:dom.Document, c:dom.Change, w:Concerned, mut tur
                 if name == base.atom.SLOT && d.at(up).shadow.is_some() { n = up }
             }
         }
-        .State { target,.. } => {
+        .State { target,flags,.. } => {
             n = target
             turns = false
-            family = may_escape(e.escapes,STATE)
+            family = may_escape(e.escapes,state_name(flags))
         }
         .Text { target,.. } => n = d.at(target).parent
         .Children { target,.. } => n = target
@@ -780,14 +795,15 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
                 if !(ns is .None) || !attr_names(d,target,name,old,mut names) { deep = true; plan.why |= W_MEANING }
                 if name == base.atom.SRCSET && d.is_element(target,base.atom.SOURCE) { deep = true }
             }
-            .State { target,.. } => {
+            .State { target,flags,.. } => {
                 plan.forced.insert(target.ix)
                 here = target
                 if d.at(target).shadow.is_some() { deep = true; plan.why |= W_HOST }
                 let own:Set<u32> = Set.new()
                 names_of(d,target,mut own)
-                for name in own.items_view() { names.insert(state_on(name)) }
-                names.insert(hash_lower(STATE))
+                let state = hash_lower(state_name(flags))
+                for name in own.items_view() { names.insert(state_on(name,state)) }
+                names.insert(state)
             }
             .Text { target,.. } => { here = d.at(target).parent; structural = true }
             .Children { target,added,.. } => {
