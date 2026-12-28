@@ -634,6 +634,14 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     }
                     continue
                 }
+                if (ins >> 8) & 255 == SELECT_VALUE {
+                    let v = rt.stack[base + (ins >> 16)]
+                    let take = if v.is_int() { v.as_int() != 0 } else { rt.truthy(v) }
+                    let src = if take { b } else { c }
+                    let value = if src < 128 { rt.stack[base + src] } else { operand(rt, base, src) }
+                    rt.stack[dst] = value
+                    continue
+                }
                 rt.frames[fi].pc = pc
                 slow_op(mut rt, frame, (ins >> 8) & 255, dst, b, c)?
             }

@@ -398,6 +398,23 @@ test "the source text of a class without a constructor" {
     verify_script("class A{x=1} class B extends A{} var C=class{},D=eval('(class { static z = 1 })'); var out=[A,B,C,D,new Proxy(B,{})].map(String); out.push(A.bind().toString()); out.join('|')", "class A{x=1}|class B extends A{}|class{}|class { static z = 1 }|function () { [native code] }|function () { [native code] }")?
 }
 
+test "conditional selection reads only the chosen operand after the test" {
+    verify_script("function f(n,x,y){let s=0;for(let i=n;i>0;--i){let v=(i&1)?x:y;s+=v}return s}f(5,3,7)+':'+f(4,3,7)", "23:20")?
+    verify_script("function f(i,a,b){let p=(i&1)?a:b;return p}let o={};(f(1,o,3)===o)+':'+f(2,o,3)", "true:3")?
+    verify_script("function f(x,y){x=(x=y)?x:17;return x}f(1,8)+':'+f(1,0)", "8:17")?
+    verify_script("function f(x,y){return (y=x)?y:42}f(9,1)+':'+f(0,1)", "9:42")?
+    verify_script("function f(x,o){try{x=o.a?3:4}catch(e){return x+e}}f(7,{get a(){throw 5}})", "12")?
+    verify_script("let n=0;function f(o,x,y){return o.a?x:y}f({get a(){return ++n}},4,7)+n", "5")?
+    verify_script("function f(v){try{let x=v?x:3;return x}catch(e){return e.name}}f(0)+':'+f(1)", "3:ReferenceError")?
+    verify_script("function f(v){return v?1:0}[0,1,-1,NaN,-0,undefined,null,false,true,0n,1n,'','x',{},Symbol()].map(f).join('')", "011000001010111")?
+    verify_script("function f(v){let x=v?-0:128;return 1/x}f(1)+':'+f(0)", "-Infinity:0.0078125")?
+    verify_script("function f(o,v){return v?4:o.x}f({get x(){throw 2}},1)", "4")?
+    verify_script("function f(x,y){return x||y?2:3}f(1,0)+f(0,1)+f(0,0)", "7")?
+    verify_script("function* f(p,q){let t=(yield p)?p:q;return t}let g=f(4,9);g.next().value+g.next(false).value", "13")?
+    verify_script("function f(x){let a=arguments;return (a[0]=6)?x:4}f(2)", "6")?
+    verify_script("function f(n){let r=n<1?7:2;return n<1?r:r+f(n-1)}f(3)", "13")?
+}
+
 test "an object keyed by powers of two keeps no list up to the largest" {
     let rt = Runtime.new()?
     defer rt.close()

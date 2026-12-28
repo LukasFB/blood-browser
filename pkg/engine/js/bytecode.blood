@@ -415,6 +415,7 @@ priv const CLASS_MEMBER: u32 = 129
 priv const CLASS_INIT: u32 = 130
 priv const SUPER_CALL: u32 = 131
 priv const BIG: u32 = 132
+priv const SELECT_VALUE: u32 = 137
 /// Jump to the case that is strictly equal to register a, or to b if there is none. A table of c + 1 pairs
 /// follows: number of the constant and address. For values that equality has to look into, go on behind it.
 priv const SWITCH: u32 = 133
@@ -1054,6 +1055,7 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
                 b.emit(UN, dst, from, flag)
             }
         }
+        .Cond if can_select(b, u, n) => select_value(mut b, u, n, dst, dst)
         .Cond => {
             // `a ? b : c ? d : …` leans to the right.
             let ends: Vec<u32> = []
@@ -2091,6 +2093,37 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
     to.push(b.jump(if when { JT } else { JF }, from))
 }
 
+/// Only a literal or a register with no lookup or TDZ check can be
+/// selected without emitting code for the individual arm.
+priv fn select_operand(b: Builder, u: Unit, id: u32) -> bool {
+    let n = u.tree.nodes[id]
+    (n.op is .Ident && local_read(b, u, n) != NIL) || !constant_value(u, id).is_empty()
+}
+
+priv fn can_select(b: Builder, u: Unit, n: js.ast.Node) -> bool {
+    if b.high >= 65536 || b.depth >= 382 { return false }
+    let cond = u.tree.nodes[n.a]
+    // Keep comparison branches and short-circuit conditions in branch().
+    if cond.op is .Seq | .Paren | .And | .Or | .Unary { return false }
+    if cond.op is .Binary && (cond.flags & 31) >= 12 { return false }
+    select_operand(b, u, n.b) && select_operand(b, u, n.c)
+}
+
+/// Bits 16..31 of the wide RARE prefix name the test. Both choices
+/// use normal RHS encodings and are read only after evaluating the test.
+priv fn select_value(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32, tmp: u32) {
+    let cond = local_read(b, u, u.tree.nodes[n.a])
+    if cond == NIL {
+        cond = if tmp == NIL { b.reg() } else { tmp }
+        b.depth += 1
+        expr(mut b, u, n.a, cond)
+        b.depth -= 1
+    }
+    let yes = binary_rhs(mut b, u, n.b)
+    let no = binary_rhs(mut b, u, n.c)
+    b.emit_raw(RARE | (SELECT_VALUE << 8) | (cond << 16), dst, yes, no)
+}
+
 /// Evaluate into the register of a variable, if that can be done without touching it before the end:
 /// the expression may still read the old value, or throw.
 priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
@@ -2099,6 +2132,12 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
     match n.op {
         .Num | .Str | .True | .False | .Null | .Ident | .Function | .Arrow | .Regex | .Call | .New => expr(mut b, u, id, local)
         .Member | .Index if n.flags & js.ast.F_OPTIONAL == 0 && !(u.tree.nodes[n.a].op is .Super) => expr(mut b, u, id, local)
+        .Cond if can_select(b, u, n) => {
+            // The test can observe or replace the old local.
+            b.depth += 1
+            select_value(mut b, u, n, local, NIL)
+            b.depth -= 1
+        }
         .Binary => {
             let left = b.reg()
             let lhs = binary_left(mut b, u, n, left)
