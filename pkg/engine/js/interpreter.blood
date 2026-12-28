@@ -315,9 +315,13 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
         let b = (ins >> 16) & 255
         let c = ins >> 24
         if ins & 128 != 0 {
-            a = rt.code[pc]
-            b = rt.code[pc + 1]
-            c = rt.code[pc + 2]
+            // Check the three extension words together. Widen before
+            // computing the end so the range cannot wrap with the PC.
+            let start = pc.to_u64()
+            let words: [u32] = rt.code[start..start + 3]
+            a = words[0]
+            b = words[1]
+            c = words[2]
             pc += 3
         }
         let dst = base + a
