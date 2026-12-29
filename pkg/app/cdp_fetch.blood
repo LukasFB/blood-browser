@@ -149,6 +149,12 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
     if rec.auth_wait != (method == "Fetch.continueWithAuth") { fail cdp_params("Invalid interception stage") }
     let paused = p.host.io.tap.gate.paused.contains(raw)
     let taken = rec.taken
+    // Validate before releasing either kind of pause. Only an omitted field keeps the body.
+    let post_data: Option<Vec<u8>> = .None
+    if method == "Fetch.continueRequest" && v.get_view("postData") is .Some(data) {
+        let encoded = data.as_str() ?? fail cdp_params("postData must be a base64 string")
+        post_data = .Some(from_base64(encoded)?)
+    }
     match method {
         "Fetch.getResponseBody" | "Fetch.takeResponseBodyAsStream" => {
             if !paused || taken { fail cdp_fail("Expected an unread paused response") }
@@ -166,7 +172,7 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
         "Fetch.continueRequest" => {
             // Nothing to rewrite: send the held request. Keep implicit
             // header normalization and redirect cleanup on the edit path.
-            if !j_has(v, "url") && !j_has(v, "method") && !j_has(v, "headers") && !j_has(v, "postData")
+            if !j_has(v, "url") && !j_has(v, "method") && !j_has(v, "headers") && post_data.is_none()
                 && !rec.req.chain.dropped_body && !rec.req.headers.any({ h => implicit_field(h.name) }) {
                 finish_pause(mut c, raw)
                 if j_has(v, "interceptResponse") {
@@ -176,6 +182,7 @@ priv fn fetch_command(mut c: Cdp, mut p: web.Page, session: u32, cmd: i64, metho
                 return .Some("{}")
             }
             let req = rec.req.clone()
+            if move post_data is .Some(body) { req.body = move body }
             continue_request(mut c, mut p, id, move req, v)?
         }
         "Fetch.fulfillRequest" => {
@@ -247,10 +254,6 @@ priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, move req: n
         if !req.headers.any({ h => std.text.eq_ignore_ascii_case(h.name, "accept") }) {
             req.headers.push(net.Header { name: "accept", value: "" })
         }
-    }
-    if v.get_view("postData") is .Some(data) && !data.is_null() {
-        let encoded = data.as_str() ?? fail cdp_params("postData must be a base64 string")
-        req.body = from_base64(encoded)?
     }
     // A client that names cookies means them; what it was shown it may just send back.
     let shown = if j_has(v, "headers") { req.headers.find_index({ h => std.text.eq_ignore_ascii_case(h.name, "cookie") }) } else { Option<u64>.None }
