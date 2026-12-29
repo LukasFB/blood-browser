@@ -15,6 +15,27 @@ test "hover leaves an interior offset inside an oversized snap area alone" {
     assert p.evaluate("port.scrollTop")? == "100"
 }
 
+test "hover leaves the former ancestors of a removed pointer target" {
+    let p = input_page("""
+        <style>nav{position:fixed;left:40px;top:40px;width:80px;height:60px}
+        nav:hover{width:120px}section,button{width:100%;height:100%}</style>
+        <nav><section><button>Close</button></section></nav>
+        """)?
+    defer p.close()
+    let _ = p.evaluate("""
+        var bar=document.querySelector('nav'), menu=bar.firstChild, item=menu.firstChild, leaves=[];
+        document.onkeydown=e=>{if(e.key==='Escape')menu.remove()};
+        bar.onpointerleave=()=>leaves.push(bar.matches(':hover'));
+        """)?
+    p.hover_at(60.0,60.0)?
+    assert p.evaluate("item.matches(':hover') && bar.matches(':hover') && bar.offsetWidth===120")? == "true"
+    p.press("Escape")?
+    assert p.evaluate("!menu.isConnected")? == "true"
+    p.hover_at(5.0,5.0)?
+    assert p.evaluate("[item,menu,bar].every(e=>!e.matches(':hover')) && bar.offsetWidth===80")? == "true"
+    assert p.evaluate("leaves.length===1 && leaves[0]===false")? == "true"
+}
+
 test "interaction flags keep geometry current inside trusted pointer events" {
     let p = input_page("""
         <style>
