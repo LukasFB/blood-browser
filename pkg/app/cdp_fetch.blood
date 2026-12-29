@@ -248,7 +248,10 @@ priv fn continue_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, move req: n
             req.headers.push(net.Header { name: "accept", value: "" })
         }
     }
-    if j_has(v, "postData") { req.body = from_base64(j_str(v, "postData"))? }
+    if v.get_view("postData") is .Some(data) && !data.is_null() {
+        let encoded = data.as_str() ?? fail cdp_params("postData must be a base64 string")
+        req.body = from_base64(encoded)?
+    }
     // A client that names cookies means them; what it was shown it may just send back.
     let shown = if j_has(v, "headers") { req.headers.find_index({ h => std.text.eq_ignore_ascii_case(h.name, "cookie") }) } else { Option<u64>.None }
     if shown is .Some(at) { req.cookies = .Some(req.headers[at].value.clone()) }

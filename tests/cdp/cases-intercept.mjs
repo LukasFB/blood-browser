@@ -72,6 +72,35 @@ t('script response is held before execution', async ({ context, page, base, eq }
   eq(await page.evaluate(() => typeof window.fromScript), 'undefined');
 });
 
+t('invalid postData keeps the request paused for a JSON body replacement', async ({ context, page, base, server, eq, ok }) => {
+  await page.goto(base + '/');
+  const s = await cdp(context, page, [{urlPattern:'*/api/echo?edit-json'}]);
+  const start = pause(s);
+  const result = page.evaluate(() => fetch('/api/echo?edit-json', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({label:'weiß', enabled:false}),
+  }).then(r => r.json()));
+  const {requestId, request} = await start;
+  const edited = {...JSON.parse(request.postData), enabled:true};
+  const error = await s.send('Fetch.continueRequest', {requestId, postData:edited}).then(() => '', e => e.message);
+  ok(error.includes('postData'), error);
+  const body = JSON.stringify(edited);
+  await s.send('Fetch.continueRequest', {requestId, postData:Buffer.from(body).toString('base64')});
+  const reply = await result;
+  eq([reply.method, reply.body, reply.headers['content-type']], ['POST', body, 'application/json']);
+  eq(server.seen.filter(r => r.query === '?edit-json').map(r => r.body), [body]);
+});
+
+t('an empty postData string explicitly clears the original request body', async ({ context, page, base, eq }) => {
+  await page.goto(base + '/');
+  const s = await cdp(context, page, [{urlPattern:'*/api/echo?clear-body'}]);
+  const start = pause(s);
+  const result = page.evaluate(() => fetch('/api/echo?clear-body', {method:'POST', body:'original'}).then(r => r.json()));
+  const {requestId} = await start;
+  await s.send('Fetch.continueRequest', {requestId, postData:''});
+  eq((await result).body, '');
+});
+
 t('per-request response interception preserves body and changes status', async ({ context, page, base, eq }) => {
   await page.goto(base + '/');
   const s = await cdp(context, page, [{urlPattern:'*/plain.txt'}]);
