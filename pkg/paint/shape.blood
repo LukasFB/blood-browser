@@ -11,25 +11,37 @@ priv fn clip_to_shape(mut p: Painter, v: View, b: u32, r: base.Rect) {
     }
     let ts = text_style(v, b)
     let u = Units { em: ts.size, whole: 0.0, vw: v.tree.viewport.w, vh: v.tree.viewport.h }
-    if basic_shape(s.clip_path, v, b, r, u) is .Some(q) {
+    if basic_shape(v.css, s, v.tree.boxes[b], r, u) is .Some(q) {
         p.c.clip_path(q.0, q.1)
         p.cull = p.cull.intersect(path_bounds(q.0))
     }
 }
 
+/// Hit test the same CSS basic shape as paint, relative to the border box.
+/// URL references and unrecognized shapes have no basic shape to test.
+pub fn clip_contains(tree: layout.Tree, st: css.Styles, b: u32, point: base.Point) -> bool {
+    let box: view layout.LBox = tree.boxes[b]
+    let s: view css.ComputedStyle = st.pool[box.style]
+    let r = base.Rect { x: 0.0, y: 0.0, w: box.w, h: box.h }
+    let u = Units { em: st.texts[s.text].size, whole: 0.0, vw: tree.viewport.w, vh: tree.viewport.h }
+    let .Some(q) = basic_shape(st, s, box, r, u) else { return true }
+    q.0.contains(point.x, point.y, q.1)
+}
+
 /// The box a `<geometry-box>` keyword names.
-priv fn geometry_box(b: [u8], v: View, bx: u32, r: base.Rect) -> base.Rect {
-    let e = v.tree.boxes[bx].border
+priv fn geometry_box(b: [u8], box: layout.LBox, r: base.Rect) -> base.Rect {
+    let e = box.border
     if is_word(b, "padding-box") { return inset(r, e) }
-    if is_word(b, "content-box") || is_word(b, "fill-box") { return inset(r, edges_add(e, v.tree.boxes[bx].padding)) }
+    if is_word(b, "content-box") || is_word(b, "fill-box") { return inset(r, edges_add(e, box.padding)) }
     if is_word(b, "margin-box") {
-        let m = v.tree.boxes[bx].margin
+        let m = box.margin
         return ltrb(r.x - m.l, r.y - m.t, r.right() + m.r, r.bottom() + m.b)
     }
     r
 }
 
-priv fn basic_shape(s: str, v: View, bx: u32, r: base.Rect, units: Units) -> Option<(raster.Path, raster.FillRule)> {
+priv fn basic_shape(st: css.Styles, style: css.ComputedStyle, box: layout.LBox, r: base.Rect, units: Units) -> Option<(raster.Path, raster.FillRule)> {
+    let s: view str = style.clip_path
     let b: [u8] = s
     let at: u64 = 0
     let area = r
@@ -39,13 +51,13 @@ priv fn basic_shape(s: str, v: View, bx: u32, r: base.Rect, units: Units) -> Opt
     loop {
         let w = read_name(b, mut at)
         if w.0 == w.1 { break }
-        if at < b.len() && b[at] == '(' { name = w; args = read_parens(b, mut at) } else { area = geometry_box(b[w.0..w.1], v, bx, r); boxed = true }
+        if at < b.len() && b[at] == '(' { name = w; args = read_parens(b, mut at) } else { area = geometry_box(b[w.0..w.1], box, r); boxed = true }
     }
     let q = raster.Path.new()
     if name.0 == name.1 {
         // A box alone clips to that box with the element's corners.
         if !boxed { return .None }
-        add_to(radii(v.css, style(v, bx), r, area), mut q, false)
+        add_to(radii(st, style, r, area), mut q, false)
         return .Some((move q, .NonZero))
     }
     let a = b[args.0..args.1]

@@ -126,11 +126,15 @@ priv fn walk_layer(h: Host, b: u32, cx: f32, cy: f32, mut w: HitWalk, depth: u32
     let context = is_context(h, b)
     // Overflow clips descendants, not the layer's own border box.
     let seen = b == 0 || origins_shown(h, h.view.tree.boxes[b].origin, cx, cy, mut w.layers)
+    let shape = b != 0 && !h.view.styles.pool[box_style(h, b)].clip_path.is_empty()
     let lx: f32 = 0.0
     let ly: f32 = 0.0
-    if seen {
+    if seen || shape {
         if local_point(h, b, cx, cy) is .Some(p) {
             let box = h.view.tree.boxes[b]
+            // A clip-path clips the whole stacking context, including positioned layers
+            // whose layout origin may skip this box.
+            if shape && !paint.clip_contains(h.view.tree, h.view.styles, b, p) { return }
             if b != 0 && h.view.styles.position_clip(box.style,box.w,box.h) is .Some(r) && !r.contains(p.x,p.y) { seen = false }
             lx = p.x + w.at[b].x
             ly = p.y + w.at[b].y

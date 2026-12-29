@@ -26,6 +26,30 @@ test "legacy rectangular clips exclude hit targets including positioned children
     assert at_point(mut p,html,48,20) == "\"a\""
 }
 
+test "an evenodd polygon hole passes hits and trusted clicks through the clipped layer" {
+    let p = input_page("""
+        <button id=under style="position:fixed;inset:0;width:100%;height:100%">Under</button>
+        <div id=shield style="position:fixed;left:20px;top:10px;transform:translateX(40px);width:200px;height:120px;
+          clip-path:polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,
+          80px 40px,120px 40px,120px 80px,80px 80px,80px 40px,0 0)"></div>
+        """)?
+    defer p.close()
+    assert p.evaluate("""
+        var clicks=[], hit=x=>document.elementFromPoint(x,70).id;
+        document.onclick=e=>{if(e.isTrusted)clicks.push(e.target.id)};
+        hit(90)==='shield' && hit(160)==='under' && !document.elementsFromPoint(160,70).includes(shield)
+        """)? == "true"
+    p.click_at(90.0,70.0)?
+    p.click_at(160.0,70.0)?
+    assert p.evaluate("clicks.join()")? == "\"shield,under\""
+    // Positioned descendants are clipped too. Both contours wind the same way.
+    assert p.evaluate("""
+        shield.innerHTML='<div id=child style="position:absolute;inset:0;z-index:1"></div>';
+        hit(90)==='child' && hit(160)==='under'
+        """)? == "true"
+    assert p.evaluate("shield.style.clipPath=shield.style.clipPath.replace('evenodd','nonzero'); hit(160)")? == "\"child\""
+}
+
 test "repeated point reads track nested scroll, stylesheet edits and replaced content" {
     let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
     defer p.close()
