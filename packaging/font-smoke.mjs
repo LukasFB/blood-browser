@@ -56,6 +56,10 @@ try {
     if (!counts[0] || !counts[1]) throw Error('missing color glyphs');
     if (!fs.statSync(path.join(tmp, 'blood-browser', 'fonts.idx')).size) throw Error('empty font index');
   }
+  // A fresh print job records the text once, without a canvas draw to load the strike first.
+  const pdf = execFileSync(process.argv[2], ['pdf', '--html', `<!doctype html><p style="font:${font}">${text}</p>`],
+                           {env, timeout: 30000});
+  if (!pdf.includes('/Subtype /Image')) throw Error('missing bitmap glyph in PDF');
 } finally {
   fs.rmSync(tmp, {recursive:true, force:true});
 }
