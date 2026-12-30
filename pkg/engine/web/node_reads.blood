@@ -230,7 +230,7 @@ pub fn node_method(mut rt: js.Runtime, o: js.Value, op: u32, args_base: u32, arg
         // Document/Element.querySelector("#id")
         if !((cls >= CLS_DOCUMENT && cls <= CLS_DOCUMENT_END) || (cls >= CLS_ELEMENT && cls <= CLS_ELEMENT_END)) || argc < 1 { return js.EMPTY }
         let quirks = rt.host.doc.quirks is .Yes
-        if quirks && !rt.host.doc.nodes.is_empty() && rt.host.doc.nodes[0].flags & dom.F_UPPER_ID != 0 { return js.EMPTY }
+        if quirks && rt.host.doc.has_upper_id { return js.EMPTY }
         let buf: [u8; 64] = [0; 64]
         let n = extract_ascii_64(rt, rt.stack[args_base], mut buf)
         if n < 2 || buf[0] != '#' { return js.EMPTY }
@@ -440,7 +440,7 @@ pub fn dom_sum_doc_lookup_attr(rt: js.Runtime, doc_v: js.Value, ids_v: js.Value,
     let want_doc_op: u32 = if is_selector { 4 } else { 3 }
     if !web_proto_has_op(rt, rt.shapes[doc_sh].proto, doc_key, js.NATIVE_NODE_METHOD, want_doc_op, false) { return (false, 0) }
     let quirks = rt.host.doc.quirks is .Yes
-    if is_selector && quirks && !rt.host.doc.nodes.is_empty() && rt.host.doc.nodes[0].flags & dom.F_UPPER_ID != 0 { return (false, 0) }
+    if is_selector && quirks && rt.host.doc.has_upper_id { return (false, 0) }
     if rt.class_of(ids_v) != js.CLASS_ARRAY { return (false, 0) }
     let ih = rt.heap[ids_v.ix()]
     if ih & js.HF_LAZY != 0 || rt.shapes[ih.to_u32()].flags & js.SF_INDEXES != 0 { return (false, 0) }
