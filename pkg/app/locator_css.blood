@@ -38,9 +38,11 @@ priv fn locator_css_scope(d: dom.Document, scope: LocatorScope, parts: [LocatorP
     if scope.root == d.root { return scope }
     for part in parts {
         if !part.scope { continue }
-        let parent = locator_css_parent(d, scope.root, false)
-        if parent.is_none() { break }
         let original = if scope.original.is_some() { scope.original } else { scope.root }
+        // A light query can scan the containing shadow root for siblings,
+        // but cannot descend back into it from the host.
+        let parent = if scope.light { d.at(original).parent } else { locator_css_parent(d, scope.root, false) }
+        if parent.is_none() || parent == d.root { break }
         return LocatorScope { root: parent, original, light: scope.light }
     }
     scope
@@ -52,8 +54,11 @@ priv fn locator_css_target(d: dom.Document, scope: LocatorScope) -> base.NodeId 
     scope.root
 }
 
-priv fn locator_css_nested(scope: LocatorScope, check: LocatorCheck) -> LocatorScope {
-    LocatorScope { root: scope.root, original: scope.original, light: scope.light || check.name == "light" }
+priv fn locator_css_nested(d: dom.Document, scope: LocatorScope, check: LocatorCheck) -> LocatorScope {
+    if check.name != "light" { return scope }
+    // An outer :scope may already have expanded the search to the host.
+    let root = if scope.original.is_some() { d.at(scope.original).parent } else { scope.root }
+    LocatorScope { root, original: scope.original, light: true }
 }
 
 /// Remember the one selected node per :nth-match expression in this call.
@@ -84,7 +89,7 @@ priv fn locator_css_test(mut rt: js.Runtime, scope: LocatorScope, n: base.NodeId
         "light" => {
             // Another selector may have supplied candidates from shadow trees.
             // Query once per scope, not once per candidate.
-            let nested = locator_css_nested(scope, check)
+            let nested = locator_css_nested(rt.host.doc, scope, check)
             if !locator_same_scope(work.slots[check.slot].scope, nested) {
                 let found = locator_css_query(mut rt, nested, check.nested, mut work)?
                 let slot = LocatorSlot { scope: nested }
@@ -149,7 +154,7 @@ priv fn locator_css_group(mut rt: js.Runtime, scope: LocatorScope, parts: Vec<Lo
                 let n = locator_css_pick(mut rt, scope, check, mut work)?
                 if n.is_some() { candidates.push(n) }
             } else {
-                let nested = locator_css_nested(scope, check)
+                let nested = locator_css_nested(rt.host.doc, scope, check)
                 candidates = locator_css_query(mut rt, nested, check.nested, mut work)?
             }
             if last == 0 && tail.checks.len() == 1 { return candidates }

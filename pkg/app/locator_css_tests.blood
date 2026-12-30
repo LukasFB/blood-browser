@@ -30,6 +30,23 @@ test "locator CSS light filters candidates from a piercing query" {
     assert locator_css_ids(mut rt, "#inside", "span:light(span)")? == "{\"value\":[\"shadow\"]}"
 }
 
+test "locator CSS light keeps explicit scope in its shadow tree" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("""
+        <!doctype html><div id=host><span id=outside></span><template shadowrootmode=open>
+        <section id=inside><span id=shadow></span><div id=nested>
+        <template shadowrootmode=open><span id=deep></span></template></div></section>
+        <span id=sibling></span></template></div>
+        """, "https://example.test/")
+    assert locator_css_ids(mut rt, "#inside", ":light(:scope > span)")? == "{\"value\":[\"shadow\"]}"
+    assert locator_css_ids(mut rt, "#inside", ":scope > span:light(span)")? == "{\"value\":[\"shadow\"]}"
+    assert locator_css_ids(mut rt, "#inside", ":light(:scope + span)")? == "{\"value\":[\"sibling\"]}"
+    assert locator_css_ids(mut rt, "#inside", ":light(:scope span)")? == "{\"value\":[\"shadow\"]}"
+    assert locator_css_ids(mut rt, "#inside", ":light(:scope #deep)")? == "{\"value\":[]}"
+    assert locator_css_ids(mut rt, "#inside", ":scope span")? == "{\"value\":[\"shadow\",\"deep\"]}"
+}
+
 test "locator CSS charges native scans even without matches" {
     let rt = js.Runtime.new()?
     defer rt.close()

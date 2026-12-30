@@ -49,6 +49,37 @@ try {
   console.log(comparisons + ' locator queries agree with Playwright, including order and count');
   assert.equal(failures.length, 0, failures.join('\n'));
 
+  // A light query rooted inside a shadow tree stays there, even when
+  // :scope expands the scan to include siblings.
+  await page.setContent('<div id="host"><span id="outside"></span></div>');
+  await page.evaluate(() => {
+    const tree = document.querySelector('#host').attachShadow({ mode: 'open' });
+    tree.innerHTML = '<section id="inside"><span id="shadow"></span><div id="nested"></div></section><span id="sibling"></span>';
+    tree.getElementById('nested').attachShadow({ mode: 'open' }).innerHTML = '<span id="deep"></span>';
+  });
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const world = await cdp.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'light-test' });
+  for (const [scope, selector, ids] of [
+    ['#inside', ':light(:scope > span)', ['shadow']],
+    ['#inside', 'span:light(:scope > span)', ['shadow']],
+    ['#inside', ':scope > span:light(span)', ['shadow']],
+    ['#inside', ':light(:scope + span)', ['sibling']],
+    ['#inside', ':light(:scope span)', ['shadow']],
+    ['#inside', ':light(:scope #deep)', []],
+    ['#inside', ':scope span', ['shadow', 'deep']],
+    ['#host', ':light(:scope > span)', ['outside']],
+    ['#nested', ':light(:scope > span)', []],
+  ]) {
+    const steps = [css(scope), css(selector)];
+    assert.deepEqual(await send(steps, 'allAttributes', 'id'), { value: ids }, scope + ' ' + selector);
+    const reply = await cdp.send('Runtime.callFunctionOn', {
+      executionContextId: world.executionContextId, returnByValue: true, arguments: [{ bloodLocator: { steps } }],
+      functionDeclaration: 'nodes => nodes.map(n => n.id)',
+    });
+    assert.equal(reply.exceptionDetails, undefined);
+    assert.deepEqual(reply.result.value, ids, scope + ' ' + selector);
+  }
+
   const button = [role('button')];
   await page.setContent('<button id="a">One</button><button id="b">Two</button>');
   const strict = await send(button, 'textContent');
