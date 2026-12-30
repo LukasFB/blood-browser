@@ -89,8 +89,9 @@ priv fn pointer_target(mut rt: js.Runtime, node: base.NodeId, pt: base.Point, mo
     rt.host.events.input.step = if rt.host.events.input.moved { base.Point { x: pt.x - before.x, y: pt.y - before.y } } else { was }
     rt.host.events.input.moved = true
     if previous != n {
-        let leave = input_ancestors(rt.host.doc, previous)
+        let leave = std.mem.take(mut rt.host.events.input.hover)
         let enter = input_ancestors(rt.host.doc, n)
+        rt.host.events.input.hover = enter.clone()
         while !leave.is_empty() && !enter.is_empty() && leave[leave.len()-1] == enter[enter.len()-1] {
             let _ = try leave.pop()
             let _ = try enter.pop()
