@@ -178,6 +178,14 @@ probe('layout tables still have cells', table, 'cell');
 probe('grid cells inherit table role', table, 'gridcell');
 probe('tbody and thead are rowgroups', table, 'rowgroup');
 
+const inherited = `
+<dl id="catalog" role="presentation"><div><dt id="key">Color</dt><dd id="value">Red</dd></div></dl>
+<dl><div><dt id="plain">Size</dt><dd id="number">12</dd></div></dl>
+<table id="layout" role="presentation"><tbody id="rows" role="rowgroup">
+<tr id="row"><td id="cell">Price</td><td id="explicit" role="cell">10</td></tr></tbody></table>`;
+for (const role of ['term', 'definition', 'presentation', 'rowgroup', 'row', 'cell'])
+    probe('presentation through div and explicit rowgroup: ' + role, inherited, role);
+
 const headers = `
 <table><tr><th id="empty">Empty</th><td> </td></tr>
 <tr><th id="child">Child</th><td><span></span></td></tr>

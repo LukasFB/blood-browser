@@ -81,7 +81,9 @@ priv fn locator_presentational(h: web.Host, n: base.NodeId) -> bool {
 }
 
 /// Required owned elements inherit a presentational role, even through
-/// intermediate implicit row groups. Explicit roles interrupt the chain.
+/// row groups and the optional div around a group of terms and definitions.
+/// An explicit role on an intermediate element applies to that element,
+/// not to its descendants' implicit roles.
 priv fn locator_inherited_role(h: web.Host, n: base.NodeId) -> str {
     let d: view dom.Document = h.doc
     let at = n
@@ -91,7 +93,8 @@ priv fn locator_inherited_role(h: web.Host, n: base.NodeId) -> str {
         let parent: view str = d.atoms.text(d.at(up).name)
         let inherits = match d.atoms.text(d.at(at).name) {
             "li" => parent is "ol" | "ul"
-            "dt" | "dd" => parent == "dl"
+            "dt" | "dd" => parent is "dl" | "div"
+            "div" => parent == "dl"
             "td" | "th" => parent == "tr"
             "tr" => parent is "table" | "thead" | "tbody" | "tfoot"
             "thead" | "tbody" | "tfoot" => parent == "table"
@@ -100,7 +103,6 @@ priv fn locator_inherited_role(h: web.Host, n: base.NodeId) -> str {
         if !inherits { break }
         let role = locator_given(h, up)
         if role is "none" | "presentation" && locator_presentational(h, up) { return role }
-        if role != "" { break }
         at = up
     }
     ""
