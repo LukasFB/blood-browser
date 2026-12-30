@@ -1,0 +1,31 @@
+namespace app
+
+priv fn locator_css_ids(mut rt: js.Runtime, first: str, second: str = "") -> str fails { LocatorError } {
+    let steps = "{\"kind\":\"css\",\"value\":${q(first)}}"
+    if second != "" { steps.push(",{\"kind\":\"css\",\"value\":${q(second)}}") }
+    let request = std.json.Value.parse("{\"steps\":[$steps],\"operation\":\"allAttributes\",\"arg\":\"id\"}") ?? fail locator_invalid("Bad test request")
+    locator_read(mut rt, request)?
+}
+
+test "locator CSS has starts at each candidate even after expanding scope" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("<!doctype html><ul id=list><li id=a><button>Go</button></li><li id=b><div><button>Stop</button></div></li></ul>", "https://example.test/")
+    assert locator_css_ids(mut rt, "#list", "li:has(> button)")? == "{\"value\":[\"a\"]}"
+    assert locator_css_ids(mut rt, "#list", ":scope > li:has(> button)")? == "{\"value\":[\"a\"]}"
+    assert locator_css_ids(mut rt, "#list", ":scope > li:has(:scope > div)")? == "{\"value\":[\"b\"]}"
+}
+
+test "locator CSS light filters candidates from a piercing query" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("""
+        <!doctype html><div id=host><span id=light></span>
+        <template shadowrootmode=open><section id=inside><span id=shadow></span></section></template></div>
+        """, "https://example.test/")
+    assert locator_css_ids(mut rt, "span")? == "{\"value\":[\"light\",\"shadow\"]}"
+    assert locator_css_ids(mut rt, ":light(span)")? == "{\"value\":[\"light\"]}"
+    assert locator_css_ids(mut rt, "span:light(span)")? == "{\"value\":[\"light\"]}"
+    assert locator_css_ids(mut rt, "span:not(:light(span))")? == "{\"value\":[\"shadow\"]}"
+    assert locator_css_ids(mut rt, "#inside", "span:light(span)")? == "{\"value\":[\"shadow\"]}"
+}

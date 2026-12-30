@@ -29,7 +29,10 @@ priv fn locator_css_check(mut rt: js.Runtime, name: str, args: str, depth: u32, 
     let check = LocatorCheck { name: base.own(name), pattern: LocatorPattern {}, nested: LocatorCSS {} }
     match name {
         "text" | "has-text" | "text-is" | "text-matches" => check.pattern = locator_text_pseudo(name, args)?
-        "is" | "where" | "not" | "has" | "light" => check.nested = locator_css(mut rt, args, mut slots, depth + 1)?
+        "is" | "where" | "not" | "has" | "light" => {
+            if name == "light" { check.slot = slots; slots += 1 }
+            check.nested = locator_css(mut rt, args, mut slots, depth + 1)?
+        }
         "near" | "above" | "below" | "left-of" | "right-of" => {
             let pair = locator_distance_args(args)?
             check.slot = slots

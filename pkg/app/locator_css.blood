@@ -19,6 +19,7 @@ priv struct LocatorSlot {
     scope: LocatorScope = LocatorScope { root: base.NO_NODE }
     node: base.NodeId = base.NO_NODE
     boxes: Vec<LocatorBox> = []
+    members: Set<u32> = Set.new()
 }
 
 priv fn locator_same_scope(a: LocatorScope, b: LocatorScope) -> bool {
@@ -74,16 +75,28 @@ priv fn locator_css_test(mut rt: js.Runtime, scope: LocatorScope, n: base.NodeId
         "text-is" => locator_text_is(rt.host, n, check.pattern, mut work.text)?
         "has-text" => locator_has_text(rt.host, n, check.pattern, mut work.text)?
         "has" => {
-            let at = LocatorScope { root: n, original: scope.original, light: scope.light }
+            // Relative selectors in :has start a new scope, not the outer :scope.
+            let at = LocatorScope { root: n, light: scope.light }
             !locator_css_query(mut rt, at, check.nested, mut work)?.is_empty()
         }
         "nth-match" => locator_css_pick(mut rt, scope, check, mut work)? == n
         "above" | "below" | "near" | "left-of" | "right-of" => locator_position(mut rt, scope, n, check, mut work)?
-        "is" | "where" | "not" | "light" => {
-            let yes = check.name != "not"
+        "light" => {
+            // Another selector may have supplied candidates from shadow trees.
+            // Query once per scope, not once per candidate.
             let nested = locator_css_nested(scope, check)
+            if !locator_same_scope(work.slots[check.slot].scope, nested) {
+                let found = locator_css_query(mut rt, nested, check.nested, mut work)?
+                let slot = LocatorSlot { scope: nested }
+                for node in found { slot.members.insert(node.ix) }
+                work.slots[check.slot] = move slot
+            }
+            work.slots[check.slot].members.contains(n.ix)
+        }
+        "is" | "where" | "not" => {
+            let yes = check.name != "not"
             for parts in check.nested.groups {
-                let at = locator_css_scope(rt.host.doc, nested, parts)
+                let at = locator_css_scope(rt.host.doc, scope, parts)
                 if locator_css_right(mut rt, at, n, parts, parts.len() - 1, .Relative, mut work)? { return yes }
             }
             !yes

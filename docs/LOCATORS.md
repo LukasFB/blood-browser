@@ -97,6 +97,11 @@ light tree or `:nth-match(…, 2)` to take the second result. These can be
 nested, as in `button:is(:nth-match(button, 1), #other)`. Custom script
 engines remain the client's responsibility.
 
+Two cases differ from Playwright 1.66.1. In `:scope > li:has(> button)`,
+the child inside `:has` is relative to each `li`, not the outer scope.
+`span:light(span)` excludes shadow descendants just like `:light(span)`,
+even though the first `span` can find them.
+
 The spatial selectors `:near`, `:above`, `:below`, `:left-of` and `:right-of`
 use the current bounding boxes and return closer matches first. An optional
 last argument limits the distance in CSS pixels. For example,
