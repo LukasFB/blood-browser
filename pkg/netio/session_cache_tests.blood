@@ -83,7 +83,8 @@ priv fn lookup_body(move older: CacheKeep, move newer: CacheKeep) -> Vec<u8>
     defer sink.release()
     let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
     defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
-    let io = io_open(Config {}, sink, boot)?
+    let (io, wake) = io_open(Config {}, sink, boot)?
+    defer wake.release()
     defer io.close()
     io.unix = 100
     let j = io.job_place(Job { req: Request { url: LOOKUP_URL }, url: std.url.parse(LOOKUP_URL)?, method: "GET", phase: .Waiting })

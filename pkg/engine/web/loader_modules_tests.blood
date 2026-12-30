@@ -168,7 +168,7 @@ test "module fetches share a bounded window across failure, HTTP error and succe
     let queued = "https://example.test/$MODULE_FETCHES.js"
     assert import_request(mut h, queued, false) == MODULE_FETCHES.to_u32()
     assert h.view.scripts.fetching.queue.len() == 3
-    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address")
+    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address", "")
     assert h.view.scripts.items[0].state is .Failed && h.view.scripts.fetching.next == 1
     script_response(mut h, 1, 404, "text/javascript", "", .None)
     assert h.view.scripts.items[1].state is .Failed && h.view.scripts.fetching.next == 2
@@ -277,7 +277,7 @@ test "queued module scripts keep the credentials and priority chosen at insertio
     assert h.io.tap.held.len() == MODULE_FETCHES
     let node = h.view.scripts.items[MODULE_FETCHES].node
     h.doc.set_attr(node, base.atom.CROSSORIGIN, "use-credentials")
-    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address")
+    on_failed(mut h, Pending { doc: h.at, what: .Script(0) }, .Dns, "no address", "")
     assert h.io.tap.held.len() == MODULE_FETCHES + 1
     assert h.io.tap.held[MODULE_FETCHES].1.credentials == .SameOrigin
     assert h.io.tap.held[MODULE_FETCHES].1.priority == .High

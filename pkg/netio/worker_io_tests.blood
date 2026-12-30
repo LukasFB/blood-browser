@@ -47,7 +47,8 @@ test "pooled workers reuse only fresh system roots across pages" {
         let opened = try io_open(Config {}, sink, boot)
         sink.release()
         std.sync.Channel.close_drain(move boot, { move b => b.release() })
-        let .Ok(io) = move opened else { events.release(); assert false; return }
+        let .Ok((io, wake)) = move opened else { events.release(); assert false; return }
+        wake.release()
         let id = ReqId { raw:1 }
         io.load_roots()
         park_page(mut io, 0)
