@@ -1,9 +1,9 @@
 namespace js
 
-// Leave a 16 MiB hole before a live list so the next callback can reuse
-// a large run even if the collector trims the end of the heap.
-priv fn free_callback_run(mut rt: Runtime) {
-    let _ = rt.new_list(2_097_151)
+// Full collections trim a free suffix. Keep a live list after the hole
+// so allocations really do reuse a swept run.
+priv fn swept_list_run(mut rt: Runtime, capacity: u32) {
+    let _ = rt.new_list(capacity)
     let tail = rt.new_list(32_767)
     let _ = rt.root(Value.cell(tail))
     rt.collect()
@@ -12,7 +12,7 @@ priv fn free_callback_run(mut rt: Runtime) {
 test "a short callback borrowing a large run does not collect on return" {
     let rt = Runtime.new()?
     defer rt.close()
-    free_callback_run(mut rt)
+    swept_list_run(mut rt, 2_097_151)
     let before = rt.gc_count
     rt.no_gc += 1
     let previous = enter(mut rt)
@@ -27,7 +27,7 @@ test "a short callback borrowing a large run does not collect on return" {
 test "eight MiB allocated in one callback still collects on return" {
     let rt = Runtime.new()?
     defer rt.close()
-    free_callback_run(mut rt)
+    swept_list_run(mut rt, 2_097_151)
     let before = rt.gc_count
     rt.no_gc += 1
     let previous = enter(mut rt)
@@ -43,8 +43,10 @@ test "eight MiB allocated in one callback still collects on return" {
 test "small allocations add up across callbacks at the next safe collection" {
     let rt = Runtime.new()?
     defer rt.close()
-    free_callback_run(mut rt)
+    swept_list_run(mut rt, 2_097_151)
     let before = rt.gc_count
+    // Isolate the callback threshold from the earlier 4 MiB debt trigger.
+    rt.gc_at = LEFTOVER
     for i in 0..8 {
         rt.no_gc += 1
         let previous = enter(mut rt)
@@ -64,7 +66,7 @@ test "small allocations add up across callbacks at the next safe collection" {
 test "a young collection in a later callback keeps earlier work in the count" {
     let rt = Runtime.new()?
     defer rt.close()
-    free_callback_run(mut rt)
+    swept_list_run(mut rt, 2_097_151)
     let before = rt.gc_count
     for i in 0..3 {
         rt.no_gc += 1

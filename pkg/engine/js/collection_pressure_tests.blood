@@ -18,8 +18,7 @@ test "fragmented array tails still trigger collection when live storage stays sm
 test "unused refill space does not reject a small list under a tight heap budget" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(1000000)
-    rt.collect()
+    swept_list_run(mut rt, 1000000)
     rt.set_heap_limit(rt.live_bytes + 65536)
     let _ = rt.new_list(500)
     rt.poll()?
@@ -30,8 +29,9 @@ test "unused refill space does not reject a small list under a tight heap budget
 test "extending the last free run keeps its contiguous prefix" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(1000000)
-    rt.collect()
+    // Retire explicitly since a full collection would trim the tail.
+    let tail = rt.new_list(1000000)
+    rt.retire(tail, tail + rt.list_cap(tail) + 1)
     let size = rt.heap.len()
     let a = rt.new_list(500)
     rt.list_set(a, 499, Value.int(7))
@@ -60,8 +60,7 @@ test "shortening an array after collection returns the old tail once" {
 test "a rooted array in a swept run stays subject to a lowered heap limit" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(500000)
-    rt.collect()
+    swept_list_run(mut rt, 500000)
     let size = rt.heap.len()
     rt.set_heap_limit(rt.live_bytes + 1_000_000)
     let held = rt.new_array_sized(200000)
@@ -75,8 +74,7 @@ test "a rooted array in a swept run stays subject to a lowered heap limit" {
 test "a small refill leaves the neighboring remainder available to a large list" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(1000000)
-    rt.collect()
+    swept_list_run(mut rt, 1000000)
     let size = rt.heap.len()
     let a = rt.new_list(500)
     rt.list_set(a, 499, Value.int(7))
@@ -89,8 +87,7 @@ test "a small refill leaves the neighboring remainder available to a large list"
 test "returning the same storage repeatedly does not exhaust the budget" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(600000)
-    rt.collect()
+    swept_list_run(mut rt, 600000)
     let baseline = rt.live_bytes + rt.debt
     let before = rt.gc_count
     rt.set_heap_limit(baseline + 4_100_000)
@@ -109,9 +106,9 @@ test "returning the same storage repeatedly does not exhaust the budget" {
 test "reusing a swept run can trigger a collection without growing the heap" {
     let rt = Runtime.new()?
     defer rt.close()
-    // Leave room for several large arrays, then release all of them at once.
-    for i in 0..4 { let _ = rt.new_array_sized(800000) }
-    rt.collect()
+    // Include the permanent array shape in the live-byte baseline.
+    let _ = rt.new_array_sized(0)
+    swept_list_run(mut rt, 3_200_000)
     let size = rt.heap.len()
     let before = rt.gc_count
     let live = rt.live_bytes
@@ -126,8 +123,7 @@ test "reusing a swept run can trigger a collection without growing the heap" {
 test "a small allocation does not exhaust the collection allowance through an unused tail" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(1000000)
-    rt.collect()
+    swept_list_run(mut rt, 1000000)
     let before = rt.gc_count
     for i in 0..4 { let _ = rt.new_list(500) }
     rt.safepoint()

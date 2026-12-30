@@ -10,13 +10,14 @@ test "small gaps after a large free run do not keep large lists growing the heap
         let a = rt.new_array([Value.uint(i.to_u64())])
         held.push(rt.root(a))
     }
+    rt.collect()
     let size = rt.heap.len()
     for _i in 0..3 {
-        rt.collect()
         rt.set_heap_limit(rt.live_bytes + 400000)
         let list = rt.new_list(40000)
         rt.poll()?
         assert rt.heap.len() == size && rt.list_cap(list) >= 40000
+        rt.collect()
     }
     for i in 0..held.len() {
         let a = rt.rooted(held[i])
@@ -52,8 +53,7 @@ test "a large provisional live set is revisited only outside the suspended callb
 test "a small callback reusing a big free run needs no exit collection" {
     let rt = Runtime.new()?
     defer rt.close()
-    for _i in 0..4 { let _ = rt.new_array_sized(800000) }
-    rt.collect()
+    swept_list_run(mut rt, 3_200_000)
     let count = rt.gc_count
     let size = rt.heap.len()
     rt.no_gc += 1
@@ -123,8 +123,7 @@ test "reusing a trimmed array and its remainder is not billed a second time" {
 test "a small recycled list fits below the size of one bump region" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(300000)
-    rt.collect()
+    swept_list_run(mut rt, 300000)
     let size = rt.heap.len()
     rt.set_heap_limit(rt.live_bytes + 65536)
     let held = rt.new_list(400)
@@ -139,8 +138,7 @@ test "a small recycled list fits below the size of one bump region" {
 test "a small allocation does not split a usable run before a large request" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(300000)
-    rt.collect()
+    swept_list_run(mut rt, 300000)
     let size = rt.heap.len()
     let a = rt.new_list(400)
     rt.list_set(a, 399, Value.int(67))
@@ -152,8 +150,9 @@ test "a small allocation does not split a usable run before a large request" {
 test "a final recycled bump region grows by just the missing storage" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(300000)
-    rt.collect()
+    // Retire explicitly since a full collection would trim the tail.
+    let tail = rt.new_list(300000)
+    rt.retire(tail, tail + rt.list_cap(tail) + 1)
     let size = rt.heap.len()
     let a = rt.new_list(400)
     rt.list_set(a, 399, Value.int(67))
@@ -165,8 +164,7 @@ test "a final recycled bump region grows by just the missing storage" {
 test "an unused refill leaves room for text outside the cell heap" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(300000)
-    rt.collect()
+    swept_list_run(mut rt, 300000)
     rt.set_heap_limit(rt.live_bytes + REGION.to_u64() * 8)
     let held = rt.new_list(400)
     let _ = rt.root(Value.cell(held))
@@ -178,8 +176,7 @@ test "an unused refill leaves room for text outside the cell heap" {
 test "the small remainder of a swept run counts against the heap limit" {
     let rt = Runtime.new()?
     defer rt.close()
-    let _ = rt.new_list(300000)
-    rt.collect()
+    swept_list_run(mut rt, 300000)
     rt.set_heap_limit(rt.live_bytes + 299938 * 8)
     let first = rt.new_list(299936)
     let _ = rt.root(Value.cell(first))
