@@ -163,10 +163,13 @@ priv fn locator_css_group(mut rt: js.Runtime, scope: LocatorScope, parts: Vec<Lo
     if scope.light { roots.push(scope.root) } else { roots = locator_roots(rt.host.doc, scope.root, mut work)? }
     let selector = if tail.native == "" { "*" } else { tail.native.clone() }
     for root in roots {
-        if std.perf.now_ns() >= work.deadline { fail locator_invalid("CSS selector exceeded its work limit") }
-        let matches = web.select(mut rt, root, selector, false) ?? fail locator_invalid("Invalid CSS selector")
+        locator_visit(mut work, 1)?
+        if std.perf.now_ns() >= work.scan.deadline { fail locator_invalid("CSS selector exceeded its work limit") }
+        let matches = web.select_bounded(mut rt, root, selector, false, mut work.scan) catch {
+            css.QueryLimit {} => fail locator_invalid("CSS selector exceeded its work limit")
+            js.Throw { .. } => fail locator_invalid("Invalid CSS selector")
+        }
         if last == 0 && tail.checks.is_empty() {
-            locator_visit(mut work, matches.len() + 1)?
             if roots.len() == 1 { return matches }
             out.append_move(move matches)
         } else {

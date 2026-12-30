@@ -29,3 +29,36 @@ test "locator CSS light filters candidates from a piercing query" {
     assert locator_css_ids(mut rt, "span:not(:light(span))")? == "{\"value\":[\"shadow\"]}"
     assert locator_css_ids(mut rt, "#inside", "span:light(span)")? == "{\"value\":[\"shadow\"]}"
 }
+
+test "locator CSS charges native scans even without matches" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("<!doctype html><main><div class=item></div><div class=item></div><div class=item></div></main>", "https://example.test/")
+    let scope = LocatorScope { root: rt.host.doc.root }
+    let slots: u64 = 0
+    for value in [".absent", "div[class=absent]", ".absent:has(button)"] {
+        let query = locator_css(mut rt, value, mut slots)?
+        let work = LocatorWork { scan: css.QueryBudget { left: 3, deadline: std.u64.MAX } }
+        assert (try locator_css_query(mut rt, scope, query, mut work)) is .Err(e) && e.message.contains("work limit")
+        let enough = LocatorWork { scan: css.QueryBudget { left: 32, deadline: std.u64.MAX } }
+        assert locator_css_query(mut rt, scope, query, mut enough)?.is_empty()
+    }
+}
+
+test "locator CSS native scans poll the deadline inside both loops" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("<!doctype html><div></div>", "https://example.test/")
+    let root = rt.host.doc.root
+    for value in [".absent", "div[class=absent]"] {
+        // Cross a clock-check boundary on the first descendant.
+        let scan = css.QueryBudget { left: 4096, deadline: 1 }
+        let stopped = false
+        let _ = web.select_bounded(mut rt, root, value, false, mut scan) catch {
+            css.QueryLimit {} => { stopped = true; [] }
+            js.Throw { .. } => []
+        }
+        assert stopped
+        assert web.select(mut rt, root, value, false)?.is_empty()
+    }
+}

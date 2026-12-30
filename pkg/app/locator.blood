@@ -7,17 +7,13 @@ priv struct LocatorWork {
     text: LocatorTextIndex = LocatorTextIndex {}
     slots: Vec<LocatorSlot> = []
     scores: Map<u32, f64> = Map.new()
-    left: u64 = 20_000_000
-    deadline: u64
+    scan: css.QueryBudget
 }
 
 /// Bound repeated traversal in nested :has / hasNot queries, even if they
 /// eventually produce an empty answer. Check the clock in batches.
 priv fn locator_visit(mut w: LocatorWork, count: u64) fails { LocatorError } {
-    if count > w.left || ((w.left >> 12) != ((w.left - count) >> 12) && std.perf.now_ns() >= w.deadline) {
-        fail locator_invalid("Locator exceeded its work limit")
-    }
-    w.left -= count
+    w.scan.visit(count) ?? fail locator_invalid("Locator exceeded its work limit")
 }
 
 priv fn locator_query(mut rt: js.Runtime, steps: std.json.Value, info: bool, query_all: str) -> LocatorResult fails { LocatorError } {
@@ -25,7 +21,7 @@ priv fn locator_query(mut rt: js.Runtime, steps: std.json.Value, info: bool, que
     let chain = locator_chain(mut rt, mut plan, steps, 0)?
     let deadline = std.perf.now_ns() + 5_000_000_000
     if rt.deadline_ns != 0 && rt.deadline_ns < deadline { deadline = rt.deadline_ns }
-    let work = LocatorWork { deadline }
+    let work = LocatorWork { scan: css.QueryBudget { left: 20_000_000, deadline } }
     for i in 0..plan.slots { work.slots.push(LocatorSlot {}) }
     if plan.layout { rt.host.ensure_layout() }
     let labels = if plan.labels { locator_labels(rt) } else { AxLabels {} }
@@ -118,7 +114,7 @@ priv fn locator_find(mut rt: js.Runtime, labels: AxLabels, scope: base.NodeId, s
     if step.attribute is .Some(atom) && atom == base.NO_ATOM { return [] }
     if step.kind == "text" && step.pattern is .Some(pat) { return locator_find_text(rt.host, scope, pat, mut work)? }
     if step.xpath is .Some(xpath) {
-        let found = web.query_xpath(mut rt, xpath, scope, work.deadline) ?? fail locator_invalid("Cannot evaluate XPath expression")
+        let found = web.query_xpath(mut rt, xpath, scope, work.scan.deadline) ?? fail locator_invalid("Cannot evaluate XPath expression")
         found.retain { n => rt.host.doc.at(n).kind is .Element }
         locator_visit(mut work, found.len() + 1)?
         return found
