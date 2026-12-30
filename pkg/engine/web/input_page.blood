@@ -22,6 +22,8 @@ priv struct InputState {
     sizing: Option<Sizing> = .None
     pen: Option<PenState> = .None
     over: base.NodeId = base.NO_NODE
+    /// Elements marked :hover, innermost first. Their parent links can change between moves.
+    hover: Vec<base.NodeId> = []
     captured: base.NodeId = base.NO_NODE
     transfer: Handle = NO_HANDLE
     down: bool = false
