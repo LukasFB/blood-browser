@@ -36,7 +36,8 @@ test "locator CSS charges native scans even without matches" {
     rt.host.set_content("<!doctype html><main><div class=item></div><div class=item></div><div class=item></div></main>", "https://example.test/")
     let scope = LocatorScope { root: rt.host.doc.root }
     let slots: u64 = 0
-    for value in [".absent", "div[class=absent]", ".absent:has(button)"] {
+    // Use distinct native selectors so each case scans rather than reusing a cached miss.
+    for value in [".absent", "div[class=absent]", ".missing:has(button)"] {
         let query = locator_css(mut rt, value, mut slots)?
         let work = LocatorWork { scan: css.QueryBudget { left: 3, deadline: std.u64.MAX } }
         assert (try locator_css_query(mut rt, scope, query, mut work)) is .Err(e) && e.message.contains("work limit")
