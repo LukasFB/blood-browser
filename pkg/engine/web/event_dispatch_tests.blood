@@ -53,6 +53,19 @@ test "events: removal during dispatch and nested once" {
     """, "abcb")?
 }
 
+test "events: an uppercase ID does not hide the click path from window" {
+    verify_events("""
+    var log = '';
+    btn.id = 'orderTab';
+    window.addEventListener('click', e => {
+        const path = e.composedPath();
+        log = [path[0] === btn, path.includes(doc), path.includes(window)].join();
+    }, true);
+    btn.click();
+    log
+    """, "true,true,true")?
+}
+
 test "events: closed shadow path and composed non-bubbling host" {
     verify_events("""
     var log='', e=new Event('x',{composed:true});

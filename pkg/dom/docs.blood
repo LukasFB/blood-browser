@@ -88,6 +88,10 @@ priv fn reindex_id(mut d: Document, n: base.NodeId, id: base.Atom) {
     }
     d.nodes[n.ix].id = id
     if id == base.NO_ATOM { return }
+    if !d.has_upper_id {
+        let bytes: [u8] = d.atoms.text(id)
+        for ch in bytes { if ch >= 'A' && ch <= 'Z' { d.has_upper_id = true; break } }
+    }
     let need = id.ix.to_u64() + 1
     if d.id_heads.len() < need {
         d.id_heads.reserve(need - d.id_heads.len())
