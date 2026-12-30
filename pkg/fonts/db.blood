@@ -229,6 +229,14 @@ pub fn FontDb.has_pending_fonts(db: FontDb) -> bool {
     false
 }
 
+/// A single-pass recorder needs the strikes before it draws. Walk the faces
+/// in use so prefixes cached by another page do not trigger full reads.
+pub fn FontDb.request_deferred_bitmaps(mut db: FontDb) {
+    for face in db.faces {
+        if db.files[face.file].deferred { db.files[face.file].wanted = true }
+    }
+}
+
 /// Paths of files whose bytes a chosen face needs. Asking clears the list.
 pub fn FontDb.missing(mut db: FontDb) -> Vec<str> {
     let out: Vec<str> = []
