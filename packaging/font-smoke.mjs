@@ -34,18 +34,19 @@ function suitcase() {
 try {
   if (!mac) {
     suitcase();
-    // The tiny suitcase alone cannot exercise the deferred layout prefix.
-    // Move the final sbix table beyond the sample in a separate font directory.
+    // The tiny suitcase alone cannot exercise the deferred layout read.
+    // Enlarge the final sbix table itself (gaps are repacked away) in a separate font directory.
     const small = fs.readFileSync(path.join(tmp, 'Fixture.dfont'));
     const face = small.subarray(260, 260 + small.readUInt32BE(256));
     const rec = 12 + 16 * (face.readUInt16BE(4) - 1);
     if (face.toString('ascii', rec, rec + 4) !== 'sbix') throw Error('expected trailing sbix');
     const from = face.readUInt32BE(rec + 8);
     const offset = 16 * 1024 * 1024;
-    const large = Buffer.alloc(offset + face.length - from);
+    const large = Buffer.alloc(2 * offset);
     face.copy(large, 0, 0, from);
     face.copy(large, offset, from);
     large.writeUInt32BE(offset, rec + 8);
+    large.writeUInt32BE(offset, rec + 12);
     const dir = path.join(tmp, 'large');
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'Fix.ttf'), large);
